@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+import json
+import os
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .models import Event
+
+
+def default_session_dir() -> Path:
+    base = os.environ.get("XDG_DATA_HOME")
+    root = Path(base) if base else Path.home() / ".local" / "share"
+    return root / "repl-operador" / "sessions"
+
+
+@dataclass
+class Session:
+    id: str
+    cwd: str
+    mode: str
+    model: str | None = None
+    turn: int = 0
+    events: list[Event] = field(default_factory=list)
+    messages: list[dict] = field(default_factory=list)
+
+    @classmethod
+    def new(
+        cls,
+        cwd: str,
+        mode: str = "manual",
+        model: str | None = None,
+    ) -> "Session":
+        return cls(
+            id=uuid.uuid4().hex[:12],
+            cwd=str(Path(cwd).resolve()),
+            mode=mode,
+            model=model,
+        )
+
+    def log(self, event_type: str, **payload) -> None:
+        self.events.append(
+            Event(type=event_type, turn=self.turn, ts=time.time(), payload=payload)
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "cwd": self.cwd,
+            "mode": self.mode,
+            "model": self.model,
+            "turn": self.turn,
+            "events": [event.to_dict() for event in self.events],
+            "messages": self.messages,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Session":
+        return cls(
+            id=data["id"],
+            cwd=data["cwd"],
+            mode=data.get("mode", "manual"),
+            model=data.get("model"),
+            turn=data.get("turn", 0),
+            events=[Event(**event) for event in data.get("events", [])],
+            messages=data.get("messages", []),
+        )
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(
+            json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+
+    @classmethod
+    def load(cls, path: Path) -> "Session":
+        return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))

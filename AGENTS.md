@@ -4,20 +4,21 @@ Capa 1 del manual. Precedencia: seguridad y permisos > verificación > método >
 formato > estilo.
 
 ## Qué es
-Agent harness de terminal en Python (REPL con operador persona o IA). Diseño,
-método y arquitectura: `DISCOVERY.md`. Cola y estado: `TODO.md`.
+Agent harness de terminal en Python: REPL con operador IA (Yoke: selector +
+humanizador), registro declarativo de herramientas, descubridor y puerta
+humana. Diseño, método y arquitectura: `DISCOVERY.md`. Cola y estado:
+`TODO.md`.
 
 ## Dónde
 | Qué | Ruta |
 |---|---|
 | Código | `~/Dev/repl-operador` |
-| Sesiones | por definir en `v0.1.0` |
-| Configuración | por definir en `v0.1.0` |
-| Logs y estado | por definir en `v0.1.0` |
+| Sesiones | `~/.local/share/repl-operador/sessions/` |
+| Configuración | por definir |
+| Logs y estado | por definir |
 
 ## Con qué
-Python. Versión y dependencias: por definir en `v0.1.0`; hasta entonces no se
-agregan dependencias de lógica.
+Python 3.14, solo biblioteca estándar.
 
 ## Git
 - Rama `main`.

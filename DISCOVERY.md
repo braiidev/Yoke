@@ -1,305 +1,239 @@
-# Descubrimiento — REPL con operador
+# Descubrimiento — Yoke (agent harness de terminal)
 
 Documento canónico de diseño: el resto de los archivos referencia este.
-Estado: homologado el 2026-12-22. Pendiente VERDE.
-Alcance: definir qué se construye, con qué límites y en qué orden. Sin código.
+Estado: rediseño acordado el 2026-12-23. Pendiente VERDE.
+Alcance: qué se construye, con qué límites y en qué orden. Sin código.
 
 ## 1. Producto
 
-REPL de terminal en Python. Dentro del loop hay un operador que puede ser una
-persona o una IA; el actor y el modo son ejes separados. El modo es la política
-de aprobación: manual pausa cada propuesta para leerla y aprobarla en cada
-ejecución; automático corre sin pausa lo previamente aprobado. Se alterna en
-caliente sin perder la sesión. La IA se conecta a una API compatible (Groq u
-otra) o no se conecta: el REPL funciona sin modelo.
+REPL de terminal en Python. El operador es siempre una IA; la persona queda en
+la puerta humana (HITL) para aprobar o rechazar. **Yoke** es el orquestador
+entre el usuario y el modelo, con dos pasadas sobre el mismo modelo:
 
-El operador no tiene capacidades implícitas. Ve las herramientas registradas en
-la sesión; si necesita otra, el programa consulta el descubridor. Si el índice
-no la tiene, la respuesta es "herramienta inexistente". No inventa, no prueba
-por otra vía.
+1. **Selector:** compara la petición con el system prompt y el catálogo de
+   herramientas registradas, y decide si usar una tool, conversar o declarar
+   que no hay herramienta para esa petición.
+2. **Humanizador:** recibe el resultado real de las tools y redacta la
+   respuesta final, para que el modelo no invente ni mienta.
 
-Referencia de comportamiento: pi (prompt mínimo, herramientas declaradas,
-observabilidad). No es dependencia ni fork.
+El modelo se conecta a una API compatible OpenAI (Groq u otra) mediante
+variables de entorno. Sin `REPL_OPERADOR_API_KEY` y `REPL_OPERADOR_MODEL` el
+REPL no arranca: el operador es siempre IA.
+
+Referencia de comportamiento: pi (harness mínimo, herramientas declaradas,
+observabilidad). No es dependencia ni fork. De pi se toman las tools base
+`read`, `write`, `edit`, `bash`; `search` local completa el CRUD básico.
 
 ## 2. Principios
 
-- **Mínimo:** pocas herramientas, prompt corto, sin caché, sin estado Python
-  entre turnos.
+- **Mínimo:** cinco herramientas fijas, prompt corto, sin caché, sin estado
+  Python entre turnos.
 - **Registro como fuente de verdad:** lo que no está registrado no existe para
-  el operador, salvo `bash` cuando está activo.
-- **El programa resuelve, el operador declara:** activas, índice, activación y
-  "inexistente" los decide el programa.
-- **Humano en la puerta:** en manual toda propuesta se lee, se explica y se
-  aprueba en cada ejecución; en automático solo corre lo preaprobado.
+  Yoke; el selector solo puede elegir manifiestos registrados.
+- **Yoke resuelve, el selector declara:** separar, validar, ejecutar, aprobar y
+  humanizar lo decide el programa, no el modelo.
+- **Dos pasadas:** el selector no ejecuta ni redacta; el humanizador no elige
+  herramientas ni inventa datos.
+- **Humano en la puerta:** en manual toda propuesta de tool se pausa, se lee y
+  se aprueba en cada ejecución; en automático corre sin pausa solo lo
+  preaprobado.
 - **Trazable:** todo queda en un log de eventos JSON.
 
-## 3. Etapas
+## 3. Herramientas
 
-Tres rebanadas verticales. Cada una es operable de punta a punta; no se avanza
-hasta cerrar la anterior con VERDE.
+Las cinco están siempre disponibles; no hay filtro por etapa.
 
-### Etapa 1 — solo lectura
-- Activas: `read`, `list`, `search` (scope local).
-- Operador persona o IA. En manual invoca por comando; en automático el operador
-  IA decide turno a turno. Sin Python ni bash.
-- Manual pausa cada propuesta, incluida la lectura; automático puede preaprobar
-  las de solo lectura para correr sin pausa.
-- Sesión JSON, traza, cambio de operador y de modo, registro y descubridor
-  filtrado por etapa.
+| Herramienta | Riesgo | Qué hace |
+|---|---|---|
+| `read` | lectura | Lee un archivo de texto con offset y límite de líneas |
+| `write` | escritura | Crea o sobrescribe un archivo; crea directorios padres |
+| `edit` | escritura | Reemplaza una única aparición exacta de texto |
+| `bash` | ejecución | Corre un comando de shell en el cwd con timeout de 60 s |
+| `search` | lectura | Busca texto en un archivo o directorio; solo scope local, sin red |
 
-### Etapa 2 — escritura
-- Se suman `write` y `edit`.
-- En manual, cada escritura se propone con ruta y diff/contenido; se lee y se
-  aprueba o rechaza en cada ejecución.
-- En automático, solo corren las escrituras preaprobadas; las demás vuelven a
-  manual.
-- El rechazo vuelve al operador como resultado; la sesión continúa.
-- Regla por defecto: crear un archivo inexistente no es destructivo; sobrescribir
-  o editar contenido existente sí. Configurable por tarea o sesión.
+Quedan fuera de esta versión `list`, `python`, `fetch`, `git`, `pip` y
+`search` web.
 
-### Etapa 3 — ejecución
-- Se suman `python`, `bash`, `git`, `pip`, `fetch` y `search` (scope web).
-- `python`: un subproceso nuevo por turno; sin estado entre evaluaciones.
-- `bash`: comando completo, directorio y timeout; se muestra el comando crudo,
-  se explica en una línea y se aprueba. Concatenaciones y pipes libres, sin
-  validador ni tope. `.sh` es opcional para leer comandos largos como archivo.
-- `git`, `pip` y `fetch`: plugins de binario/API con manifiesto propio.
-- En manual, toda llamada de etapa 3 pausa y se aprueba; en automático, solo
-  corre lo preaprobado. La preaprobación se configura por herramienta, tarea o
-  sesión.
+**Manifiesto mínimo:** `{nombre, descripción, esquema de argumentos, riesgo,
+etiquetas, tipo}`.
 
-## 4. Herramientas y registro
+**Descubridor.** `Registry.discover` busca por nombre, descripción y etiquetas.
+`/discover` lo expone como comando de control; no ejecuta nada. Lo que no está
+registrado responde `Herramienta inexistente`.
 
-| Herramienta | Etapa | Riesgo | Notas |
-|---|---|---|---|
-| `read` | 1 | lectura | Archivos de texto e imágenes |
-| `list` | 1 | lectura | Listado de directorios |
-| `search` local | 1 | lectura | Búsqueda en archivos |
-| `write` | 2 | escritura | Crear o sobrescribir |
-| `edit` | 2 | escritura | Reemplazo exacto con diff |
-| `python` | 3 | ejecución | Subproceso por turno |
-| `bash` | 3 | ejecución | Comando → explicación → aprobación |
-| `git` | 3 | ejecución | Plugin; subcomandos según manifiesto |
-| `pip` | 3 | ejecución | Plugin; instalación de dependencias |
-| `fetch` | 3 | red | Plugin; recupera una URL |
-| `search` web | 3 | red | Scope de `search`; resultados/snippets |
+## 4. Flujo de Yoke
 
-**Dos niveles.** Activas: las cinco base (`read`, `list`, `search`, `write`,
-`edit`), más lo que se active en la sesión. Índice: el resto de los manifiestos,
-buscables por el descubridor. El prompt del operador solo lista las activas.
+```
+Usuario → Yoke (selector) → plan de hasta 3 peticiones
+                              │
+                              ├─ tool → puerta humana → ejecutor → resultado real
+                              ├─ chat → sin tool
+                              └─ unsupported → sin tool
+                              │
+                              ▼
+                    Yoke (humanizador) → respuesta final
+```
 
-**Manifiesto mínimo:** `{nombre, tipo, comando o implementación, descripción,
-esquema de argumentos, riesgo, etapa, fuente de ayuda}`.
+1. El usuario escribe una petición; Yoke la agrega a la sesión.
+2. Yoke llama al modelo como **selector** con el system prompt, el catálogo de
+   las cinco tools y el historial. El selector responde un JSON con una lista
+   `requests` de 1 a 3 entradas en orden de escritura.
+3. Cada entrada tiene `text` y `kind`:
+   - `tool`: tool registrada y `arguments` según su esquema.
+   - `chat`: conversar sin herramienta.
+   - `unsupported`: ninguna tool registrada puede cumplirla.
+4. Yoke ejecuta las entradas en orden (hilo de ejecución secuencial, como
+   sentencias de un script). Cada tool pasa por la puerta y el ejecutor; las
+   de chat no ejecutan nada; las `unsupported` no ejecutan nada.
+5. Yoke llama al mismo modelo como **humanizador** con la petición original y
+   los resultados reales de cada entrada. El humanizador redacta una sola
+   respuesta, sin inventar; las `unsupported` se responden con
+   `No se pudo manejar la petición: <text>`.
+6. Excepción: si el plan tiene una sola entrada `unsupported`, Yoke responde
+   directo con `No se pudo manejar la petición: <text>` y no llama al
+   humanizador.
+7. Si una tool falla, se rechaza o devuelve error, el resultado vuelve al
+   humanizador tal cual para que lo informe.
 
-**Descubridor.** Recibe una consulta, busca en el índice por nombre, descripción
-y etiquetas, y devuelve manifiestos candidatos. No ejecuta nada. Está filtrado
-por etapa: en la etapa 1 no puede devolver `write` ni `bash`.
+**Ejemplos.**
 
-**Activación.** Por defecto pide confirmación (manual). Si la herramienta o la
-sesión están en automático, se activa sola porque ya estaba preaprobada. Queda
-en el log qué se buscó, qué se encontró, quién activó y con qué política.
+- `dime el clima en mi ciudad` → el selector no encuentra tool de clima →
+  `unsupported` → Yoke responde `No se pudo manejar la petición: dime el clima
+  en mi ciudad`.
+- `hablemos sobre algo` → `chat` → Yoke pasa el mensaje al humanizador con el
+  system prompt adaptado a chat.
+- `leé a.txt y buscá mundo` → dos entradas `tool` en orden → se ejecutan
+  `read` y después `search` → un solo humanizador con ambos resultados.
 
-## 5. Protocolo operador ↔ programa
+**Límite de concatenación:** máximo 3 peticiones por mensaje y un solo nivel
+(sin anidar ni dividir una entrada en otras). Si el plan trae más de 3, Yoke
+rechaza el plan sin ejecutar nada. Ampliar el límite o los niveles queda para
+después.
 
-1. El usuario hace una petición.
-2. El operador la interpreta y declara qué herramienta necesita, o la llama si
-   ya está activa.
-3. El programa resuelve contra las activas.
-4. Si está, se usa: en manual se pausa y se aprueba; en automático corre sin
-   pausa si ya estaba preaprobada.
-5. Si no está, el operador dice "no tengo esta herramienta"; es una señal, no
-   un error.
-6. El programa lanza el descubridor sobre el índice.
-7. Si hay candidato, se activa según la política.
-8. Si no hay, el operador responde "herramienta inexistente". Fin.
+## 5. Permisos y política
 
-La resolución la hace el programa; el operador solo declara la necesidad.
-
-## 6. Permisos
-
-- **Manual:** cada propuesta se lee, se explica y se aprueba en cada ejecución,
-  sea lectura, escritura o ejecución; nada corre sin pausa.
-- **Automático:** corre sin pausa solo lo que ya fue aprobado antes
-  (preaprobación). Lo no preaprobado se comporta como manual y pausa.
-- La preaprobación es configurable por herramienta, tarea o sesión, y revocable;
-  queda registrada en el log. Ejemplo: `list` preaprobado corre sin pausa tanto
-  con operador persona como con IA.
-- Por defecto, la preaprobación se concede a herramientas de solo lectura;
-  escritura, ejecución y red requieren aprobación explícita para preaprobarse.
-- La propuesta muestra, en este orden: comando o acción cruda, ruta/directorio,
-  timeout, y una explicación en una línea. La explicación ayuda a leer; no se
-  confía en ella.
-- Rechazo: no se ejecuta nada y el rechazo vuelve al operador como resultado.
-- El riesgo es dato del manifiesto; el modo es política, no identidad del actor.
+- **Manual:** cada propuesta de tool de la IA se pausa; se muestra acción,
+  argumentos, cwd, timeout, explicación y riesgo; se aprueba o rechaza en cada
+  ejecución. Nada corre sin pausa.
+- **Automático:** corre sin pausa solo lo preaprobado. Por defecto están
+  preaprobadas las de solo lectura: `read` y `search`. `write`, `edit` y
+  `bash` pausan igual que en manual salvo preaprobación explícita.
+- La preaprobación configurable por herramienta, tarea o sesión queda como
+  pendiente; hoy es el conjunto fijo `{read, search}` y se puede cambiar el
+  modo en caliente con `/mode` sin perder la sesión.
+- **Rechazo:** no se ejecuta nada y el rechazo vuelve al humanizador como
+  resultado (`Rechazado por el humano.`).
+- La persona no opera herramientas por comando directo: solo escribe peticiones
+  en lenguaje natural y usa comandos de control (`/help`, `/tools`,
+  `/discover`, `/mode`, `/session`, `/quit`).
+- El riesgo es dato del manifiesto; el modo es política de aprobación.
 - El registro no es frontera de seguridad; la puerta humana sí.
 
-## 7. Sesión
+## 6. Sesión
 
-Archivo JSON con log de eventos: entrada, propuesta, aprobación, llamada,
-resultado, error, descubrimiento, activación, cambio de operador y cambio de
-modo. Sirve al operador como contexto y a la persona para auditar, reanudar y
-exportar. Sin claves de API. Sin caché de ayuda. Exportar a Markdown es una
-vista posterior, no un segundo formato canónico.
+Archivo JSON con log de eventos y mensajes. Eventos: `user_message`,
+`selector_response`, `plan`, `proposal`, `approval`, `rejection`, `execution`,
+`result`, `error`, `discovery`, `humanizer_message`, `assistant_message`,
+`mode_change`. Sirve para auditar, reanudar y exportar. Sin claves de API. Sin
+caché de ayuda.
 
-## 8. Búsqueda y red
+Las sesiones viven en `~/.local/share/repl-operador/sessions/` o bajo
+`XDG_DATA_HOME` si está definido.
 
-- `search` tiene dos scopes: `local` y `web`.
-- `local` es etapa 1, solo lectura de archivos.
-- `web` devuelve resultados/snippets, abre red y se trata como riesgo `red`:
-  etapa 3 por defecto, pausa en manual, preaprobable en automático, contenido no
-  confiable.
-- `fetch` recupera una URL puntual; es un plugin separado.
-- Sin caché: la ayuda de un binario se pide con `--help` en runtime.
+## 7. Arquitectura y contratos
 
-## 9. Capas y flujo
+Arquitectura hexagonal con microkernel de herramientas:
 
-```
-Usuario → Interfaz REPL → Sesión → Orquestador
-                                      │
-                                      ▼
-                         Operador (persona o IA)
-                                      │ propuesta / tool call
-                                      ▼
-                                  Registro
-                                      │
-                                      ▼
-                         Puerta: manual pausa y aprueba
-                                 automático: preaprobado corre sin pausa
-                                      │
-                                      ▼
-                                  Ejecutor
-                                      │ resultado / error
-                                      └──► vuelve al operador
-```
+- **Núcleo:** Yoke (`loop.py`), registro (`registry.py`), puerta (`gate.py`),
+  sesión (`session.py`).
+- **Adaptadores:** terminal (`cli.py`), modelo (`operators.py`), tools
+  (`tools.py`), almacenamiento JSON.
+- **Contratos ejecutables:**
+  1. `ToolManifest`: nombre, descripción, esquema de argumentos, riesgo,
+     etiquetas, tipo.
+  2. `Event`: tipo, turno, timestamp y payload; el log es la sesión.
+  3. `Proposal/Approval`: herramienta, argumentos, cwd, timeout, explicación,
+     riesgo, decisión y quién decide.
+  4. `Policy`: modo (`manual`/`automatic`), preaprobados por defecto
+     (`read`, `search`) y overrides por tarea o sesión (pendiente).
 
-El adapter del modelo solo se usa si el operador es IA. El modo no cambia quién
-opera; cambia si la puerta pausa o deja correr lo preaprobado.
+La resolución la hace el programa; el selector solo declara el plan y el
+humanizador solo redacta sobre resultados reales.
 
-| Capa | Recibe | Devuelve | Falla si |
-|---|---|---|---|
-| Interfaz | Texto o comando | Evento, render, aprobación | Entrada vacía o mal formada |
-| Sesión | Evento | Estado y log | JSON corrupto |
-| Orquestador | Evento + estado | Resolución | Turno sin cierre, tool call desconocido |
-| Operador (persona o IA) | Contexto + activas | Texto, comando o tool call | Entrada inválida o respuesta ambigua |
-| Modelo (si operador IA) | Prompt + activas | Texto o tool call | Timeout, API caída, respuesta inválida |
-| Registro | Nombre o consulta | Manifiesto o candidatos | Nada coincide (es "inexistente") |
-| Puerta | Propuesta + política | sí / no / sin pausa | Sin respuesta humana en manual |
-| Ejecutor | Llamada aprobada o preaprobada | Salida, código o error | Timeout, crash, binario ausente |
-| Persistencia | Evento | Log actualizado | Disco lleno o sin permiso |
-
-## 10. ERD
+## 8. ERD
 
 ```mermaid
 erDiagram
-    SESSION ||--o{ TURN : contiene
-    SESSION ||--o{ ACTIVE_TOOL : habilita
+    SESSION ||--o{ EVENT : registra
     SESSION ||--|| POLICY : aplica
     SESSION }o--|| MODEL_ADAPTER : usa
-    TURN ||--o{ EVENT : registra
-    EVENT ||--o| APPROVAL : requiere
+    EVENT ||--o| PROPOSAL : genera
     EVENT ||--o| EXECUTION : dispara
-    EVENT ||--o| DISCOVERY : consulta
-    TOOL_MANIFEST ||--o{ ACTIVE_TOOL : instancia
-    TOOL_MANIFEST ||--o{ DISCOVERY : aparece
-    APPROVAL }o--|| POLICY : evalua
+    PROPOSAL }o--|| TOOL_MANIFEST : declara
+    PROPOSAL }o--|| POLICY : evalua
     EXECUTION }o--|| TOOL_MANIFEST : ejecuta
 
     SESSION {
         string id
         string cwd
-        string operator
-        string approval_mode
+        string mode
         string model
-        string stage
-    }
-    TURN {
-        string id
-        int index
+        int turn
     }
     EVENT {
         string id
         string type
+        int turn
         datetime ts
     }
     TOOL_MANIFEST {
         string name
-        string kind
+        string description
         string risk
-        int stage
+        json parameters
     }
-    ACTIVE_TOOL {
-        string name
-        string activation_by
-    }
-    APPROVAL {
-        string decision
-        string by
+    PROPOSAL {
+        string tool
+        json arguments
+        string explanation
     }
     EXECUTION {
         string status
-        int exit_code
-    }
-    DISCOVERY {
-        string query
-        bool found
+        string output
     }
     POLICY {
         string default_mode
-        string default_risk
         string preapproved
     }
 ```
 
-| Relación | Cardinalidad | Significado |
-|---|---|---|
-| Sesión → Turnos | 1 a N | Turnos acumulados mientras vive |
-| Turno → Eventos | 1 a N | Traza ordenada del turno |
-| Sesión → Activas | 1 a N | Catálogo habilitado |
-| Manifiesto → Activa | 1 a N | Un manifiesto en varias sesiones |
-| Evento → Aprobación | 1 a 0..1 | Solo si la acción la requiere |
-| Evento → Ejecución | 1 a 0..1 | Propuesta aprobada o preaprobada que se ejecuta |
-| Evento → Descubrimiento | 1 a 0..1 | Consulta al índice |
-| Aprobación → Política | N a 1 | Decisión contra la política vigente |
+## 9. Decisiones y pendientes
 
-## 11. Decisiones abiertas
+- `search` web, `fetch`, `git`, `pip` y `python` separado: fuera de esta
+  versión; la búsqueda es local y `bash` cubre ejecución.
+- Preaprobación configurable por herramienta, tarea o sesión: pendiente.
+- Ampliar concatenación más allá de 3 peticiones o a más niveles: pendiente.
+- Dónde viven configuración y logs: por definir; sesiones ya definidas en §6.
+- Conexión (`yoke connect`): idea futura para persistir proveedor, modelo y
+  clave; hoy se usan `REPL_OPERADOR_API_KEY`, `REPL_OPERADOR_MODEL`,
+  `REPL_OPERADOR_BASE_URL`, `REPL_OPERADOR_TIMEOUT` (segundos por llamada,
+  default 60) y `REPL_OPERADOR_REASONING_EFFORT` (opcional; si está definida se
+  envía en el payload, por ejemplo `low` para `gpt-oss-20b` en Groq). Groq
+  (`https://api.groq.com/openai/v1`) probado con `openai/gpt-oss-20b`; Gemini
+  expone endpoint compatible OpenAI, pendiente de probar con clave.
 
-- **`--help`:** ¿pide aprobación como ejecución, o es lectura de documentación
-  exenta? Default actual: runtime, sin caché; la puerta queda pendiente.
-- **`search` web:** queda en etapa 3 por abrir red. Confirmar si se adelanta a
-  la etapa 1 con aprobación propia.
-- **Dónde viven sesiones, configuración y logs:** se define en `v0.1.0`.
+## 10. Método y nombres
 
-## 12. Nombres y método
+**Método:** contract-first + ATDD/SBE; EDD para lo que depende del modelo.
+Cada contrato tiene tests ejecutables; el flujo se prueba con un cliente de
+modelo falso (selector y humanizador guionados) y la puerta con `ScriptedGate`.
 
-**Producto.** Agent harness de terminal (agentic REPL) con HITL, capability
-gating y progressive tool disclosure. "REPL" es la interfaz; "harness" es el
-sistema que envuelve al modelo, le da herramientas y controla el loop. Si
-persona e IA alternan el control, es mixed-initiative.
+**Nombres:** Yoke es el orquestador; selector y humanizador son los dos roles
+del modelo. "REPL" es la interfaz; "harness" es el sistema que envuelve al
+modelo y controla el loop.
 
-**Método.** Contract-first + ATDD/SBE; EDD para lo que depende del modelo.
-Walking skeleton como primer recorrido. Sin spec/plan/tasks por feature: el
-contrato y el escenario ejecutable son la especificación. "Outcome-driven" se
-usa descriptivamente; ODD queda fuera por ambigüedad (Organic vs Outcome).
-
-**Arquitectura.** Hexagonal (puertos y adaptadores) con microkernel de
-herramientas. Núcleo: loop, resolver, gate y session. Adaptadores: terminal,
-modelo, herramientas, ejecutores y almacenamiento. Operador y puerta son
-interfaces: un operador simulado y una puerta simulada permiten probar sin API
-ni persona.
-
-**Cuatro contratos ejecutables:**
-
-1. `ToolManifest`: nombre, tipo, comando o implementación, descripción, esquema
-   de argumentos, riesgo, etapa y fuente de ayuda.
-2. `Event`: tipo, timestamp, turno y payload; el log es la sesión.
-3. `Proposal/Approval`: acción cruda, ruta o cwd, timeout, explicación, decisión
-   y quién decide.
-4. `Policy`: modo por defecto, preaprobados y overrides por tarea o sesión.
-
-Se escriben como esquemas y escenarios de aceptación, no como prosa adicional.
-
-## 13. Fuera de alcance
+## 11. Fuera de alcance
 
 Subagentes, MCP, bash en segundo plano, plan mode, herramienta de to-dos,
-caché de ayuda, estado Python entre turnos, multiusuario, web pública de
-administración y `git push` sin aprobación humana.
+caché de ayuda, estado Python entre turnos, multiusuario, administración web,
+`git push` sin aprobación humana y operador persona.
