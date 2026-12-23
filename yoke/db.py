@@ -145,6 +145,16 @@ class Config:
     api_key: str = ""
     model: str = ""
     reasoning_effort: str | None = None
+    provider: str | None = None
+
+
+@dataclass
+class Provider:
+    name: str
+    base_url: str
+    api_key: str = ""
+    reasoning_effort: str | None = None
+    last_model: str = ""
 
 
 def default_db_path() -> Path:
@@ -196,7 +206,15 @@ class Store:
                     base_url TEXT NOT NULL,
                     api_key TEXT NOT NULL,
                     model TEXT NOT NULL,
-                    reasoning_effort TEXT
+                    reasoning_effort TEXT,
+                    provider TEXT
+                );
+                CREATE TABLE IF NOT EXISTS providers (
+                    name TEXT PRIMARY KEY,
+                    base_url TEXT NOT NULL,
+                    api_key TEXT NOT NULL,
+                    reasoning_effort TEXT,
+                    last_model TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS tools (
                     nombre TEXT PRIMARY KEY,
@@ -216,6 +234,11 @@ class Store:
                 );
                 """
             )
+            config_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(config)")
+            }
+            if "provider" not in config_cols:
+                conn.execute("ALTER TABLE config ADD COLUMN provider TEXT")
             cols = {row[1] for row in conn.execute("PRAGMA table_info(tools)")}
             if "tags" not in cols:
                 conn.execute("DROP TABLE IF EXISTS tools")
@@ -254,7 +277,7 @@ class Store:
     def get_config(self) -> Config:
         with self._connection() as conn:
             row = conn.execute(
-                "SELECT base_url, api_key, model, reasoning_effort "
+                "SELECT base_url, api_key, model, reasoning_effort, provider "
                 "FROM config WHERE id = 1"
             ).fetchone()
         if row is None:
@@ -264,23 +287,86 @@ class Store:
             api_key=row[1],
             model=row[2],
             reasoning_effort=row[3] or None,
+            provider=row[4] or None,
         )
 
     def save_config(self, config: Config) -> None:
         with self._connection() as conn:
             conn.execute(
-                "INSERT INTO config (id, base_url, api_key, model, reasoning_effort) "
-                "VALUES (1, ?, ?, ?, ?) "
+                "INSERT INTO config "
+                "(id, base_url, api_key, model, reasoning_effort, provider) "
+                "VALUES (1, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET "
                 "base_url=excluded.base_url, api_key=excluded.api_key, "
-                "model=excluded.model, reasoning_effort=excluded.reasoning_effort",
+                "model=excluded.model, "
+                "reasoning_effort=excluded.reasoning_effort, "
+                "provider=excluded.provider",
                 (
                     config.base_url,
                     config.api_key,
                     config.model,
                     config.reasoning_effort,
+                    config.provider,
                 ),
             )
+
+    def providers(self) -> list[Provider]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT name, base_url, api_key, reasoning_effort, last_model "
+                "FROM providers ORDER BY rowid"
+            ).fetchall()
+        return [
+            Provider(
+                name=row["name"],
+                base_url=row["base_url"],
+                api_key=row["api_key"],
+                reasoning_effort=row["reasoning_effort"] or None,
+                last_model=row["last_model"] or "",
+            )
+            for row in rows
+        ]
+
+    def get_provider(self, name: str) -> Provider | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT name, base_url, api_key, reasoning_effort, last_model "
+                "FROM providers WHERE name = ?",
+                (name,),
+            ).fetchone()
+        if row is None:
+            return None
+        return Provider(
+            name=row["name"],
+            base_url=row["base_url"],
+            api_key=row["api_key"],
+            reasoning_effort=row["reasoning_effort"] or None,
+            last_model=row["last_model"] or "",
+        )
+
+    def save_provider(self, provider: Provider) -> None:
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT INTO providers "
+                "(name, base_url, api_key, reasoning_effort, last_model) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET "
+                "base_url=excluded.base_url, api_key=excluded.api_key, "
+                "reasoning_effort=excluded.reasoning_effort, "
+                "last_model=excluded.last_model",
+                (
+                    provider.name,
+                    provider.base_url,
+                    provider.api_key,
+                    provider.reasoning_effort,
+                    provider.last_model,
+                ),
+            )
+
+    def delete_provider(self, name: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.execute("DELETE FROM providers WHERE name = ?", (name,))
+            return cursor.rowcount > 0
 
     def _manifest(self, row: sqlite3.Row) -> ToolManifest:
         return ToolManifest(

@@ -1,6 +1,7 @@
 import io
 import json
 import tempfile
+import urllib.error
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -8,7 +9,7 @@ from unittest import mock
 
 from yoke import cli
 from yoke.db import DEFAULT_BASE_URL, Config, Store
-from yoke.operators import OpenAIClient
+from yoke.operators import ModelError, OpenAIClient, fetch_models
 
 
 def _response(content: str = '{"ok":true}') -> mock.MagicMock:
@@ -119,6 +120,38 @@ class OpenAIClientTest(unittest.TestCase):
 
     def test_client_none_without_config(self) -> None:
         self.assertIsNone(self._client({}))
+
+    def test_fetch_models_reads_ids_and_auth_header(self) -> None:
+        captured = {}
+
+        def fake_urlopen(request, timeout):
+            captured["url"] = request.full_url
+            captured["method"] = request.get_method()
+            captured["headers"] = dict(request.header_items())
+            response = mock.MagicMock()
+            response.read.return_value = json.dumps(
+                {"data": [{"id": "m1"}, {"id": "m2"}, {"object": "model"}]}
+            ).encode("utf-8")
+            response.__enter__.return_value = response
+            response.__exit__.return_value = False
+            return response
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            ids = fetch_models("https://api.example/v1/", "secret")
+        self.assertEqual(ids, ["m1", "m2"])
+        self.assertEqual(captured["url"], "https://api.example/v1/models")
+        self.assertEqual(captured["method"], "GET")
+        self.assertEqual(captured["headers"].get("Authorization"), "Bearer secret")
+
+    def test_fetch_models_raises_model_error(self) -> None:
+        with mock.patch(
+            "urllib.request.urlopen",
+            side_effect=urllib.error.HTTPError(
+                "https://api.example/v1/models", 401, "Unauthorized", {}, None
+            ),
+        ):
+            with self.assertRaises(ModelError):
+                fetch_models("https://api.example/v1", "bad")
 
 
 if __name__ == "__main__":

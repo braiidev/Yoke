@@ -11,6 +11,33 @@ class ModelError(Exception):
     pass
 
 
+def fetch_models(
+    base_url: str, api_key: str, timeout: float = 60
+) -> list[str]:
+    """Lista los ids de modelo del endpoint compatible OpenAI del provider."""
+    request = urllib.request.Request(
+        f"{base_url.rstrip('/')}/models",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": f"yoke/{__version__}",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        return [
+            str(entry["id"])
+            for entry in data["data"]
+            if isinstance(entry, dict) and entry.get("id")
+        ]
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")[:500]
+        raise ModelError(f"HTTP {exc.code}: {body}") from exc
+    except Exception as exc:  # red, timeout, JSON, shape inválido
+        raise ModelError(str(exc)) from exc
+
+
 class OpenAIClient:
     def __init__(
         self,
@@ -57,3 +84,6 @@ class OpenAIClient:
             return message.get("content") or ""
         except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ModelError("Respuesta inválida del modelo.") from exc
+
+    def models(self) -> list[str]:
+        return fetch_models(self.base_url, self.api_key, self.timeout)

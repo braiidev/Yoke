@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from yoke.db import Config, Store
+from yoke.db import Config, Provider, Store
 from yoke.models import Risk
 
 
@@ -113,6 +113,50 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([r["estado"] for r in rows], ["rechazado", "ok"])
         self.assertEqual(rows[1]["arguments"], {"path": "a.txt"})
         self.assertEqual(rows[0]["session_id"], "ses2")
+
+    def test_providers_crud_persists_and_active_in_config(self) -> None:
+        self.assertEqual(self.store.providers(), [])
+        self.store.save_provider(
+            Provider("groq", "https://api.groq.com/openai/v1", "k1", "low", "m1")
+        )
+        self.store.save_provider(Provider("local", "http://127.0.0.1:11434/v1", ""))
+        reopened = Store(self.path)
+        self.assertEqual([p.name for p in reopened.providers()], ["groq", "local"])
+        self.assertEqual(
+            reopened.get_provider("groq"),
+            Provider("groq", "https://api.groq.com/openai/v1", "k1", "low", "m1"),
+        )
+        config = reopened.get_config()
+        config.provider = "groq"
+        reopened.save_config(config)
+        self.assertEqual(Store(self.path).get_config().provider, "groq")
+        self.assertTrue(reopened.delete_provider("local"))
+        self.assertIsNone(Store(self.path).get_provider("local"))
+        self.assertFalse(reopened.delete_provider("inexistente"))
+
+    def test_old_db_without_provider_column_is_migrated(self) -> None:
+        path = Path(self.temp.name) / "old.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE config (id INTEGER PRIMARY KEY CHECK (id = 1), base_url TEXT, api_key TEXT, model TEXT, reasoning_effort TEXT);
+            CREATE TABLE tools (nombre TEXT PRIMARY KEY, descripcion TEXT NOT NULL, risk TEXT NOT NULL, parameters TEXT NOT NULL, tags TEXT NOT NULL);
+            CREATE TABLE execution_log (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, timestamp REAL, tool TEXT, arguments TEXT, resultado_o_error TEXT, estado TEXT);
+            """
+        )
+        conn.commit()
+        conn.close()
+        store = Store(path)
+        self.assertIsNone(store.get_config().provider)
+        self.assertEqual(store.providers(), [])
+        with sqlite3.connect(path) as migrated:
+            names = {
+                row[0]
+                for row in migrated.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+        self.assertTrue({"config", "tools", "execution_log", "providers"} <= names)
 
     def test_default_path_respects_xdg_data_home(self) -> None:
         with mock.patch.dict(

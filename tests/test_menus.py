@@ -1,0 +1,290 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from yoke.cli import _process_line
+from yoke.connection import Connection, LiveClient, mask_key
+from yoke.db import DEFAULT_BASE_URL, Config, Provider, Store
+from yoke.gate import ScriptedGate
+from yoke.menus import ScriptedIO, ShellState, dispatch
+from yoke.models import Accion, Turno
+from yoke.operators import ModelError
+from yoke.registry import Registry
+from yoke.session import Session, default_session_dir
+
+
+def _fake_models(base_url: str, api_key: str, timeout: float = 60) -> list[str]:
+    return ["openai/gpt-oss-20b", "llama-3.3-70b"]
+
+
+def _response(content: str = '{"ok":true}') -> mock.MagicMock:
+    body = json.dumps({"choices": [{"message": {"content": content}}]}).encode(
+        "utf-8"
+    )
+    response = mock.MagicMock()
+    response.read.return_value = body
+    response.__enter__.return_value = response
+    response.__exit__.return_value = False
+    return response
+
+
+class MenusTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.store = Store(self.root / "yoke.db")
+        self.registry = Registry(self.store)
+        self.env = mock.patch.dict("os.environ", {"XDG_DATA_HOME": str(self.root)})
+        self.env.start()
+        self.session = Session.new(str(self.root))
+        self.session_path = default_session_dir() / f"{self.session.id}.json"
+        self.connection = Connection(base_url=DEFAULT_BASE_URL)
+        self.io = ScriptedIO()
+        self.state = ShellState(
+            store=self.store,
+            registry=self.registry,
+            session=self.session,
+            session_path=self.session_path,
+            connection=self.connection,
+            gate=ScriptedGate([]),
+            io=self.io,
+            models_fn=_fake_models,
+        )
+
+    def tearDown(self) -> None:
+        self.env.stop()
+        self.temp.cleanup()
+
+    def test_provider_add_activates_with_first_model(self) -> None:
+        self.io.answers = [
+            "agregar",
+            "groq",
+            "https://api.groq.com/openai/v1",
+            "sk-1234",
+            "",
+            "volver",
+        ]
+        dispatch(self.state, "provider")
+        providers = self.store.providers()
+        self.assertEqual([p.name for p in providers], ["groq"])
+        self.assertEqual(self.connection.provider, "groq")
+        self.assertEqual(self.connection.base_url, "https://api.groq.com/openai/v1")
+        self.assertEqual(self.connection.api_key, "sk-1234")
+        self.assertEqual(self.connection.model, "openai/gpt-oss-20b")
+        config = self.store.get_config()
+        self.assertEqual(config.provider, "groq")
+        self.assertEqual(config.model, "openai/gpt-oss-20b")
+        self.assertEqual(self.session.model, "openai/gpt-oss-20b")
+        self.assertIn("****1234", self.io.text())
+        self.assertNotIn("sk-1234", self.io.text())
+
+    def test_provider_switch_anchors_last_model(self) -> None:
+        self.store.save_provider(Provider("a", "https://a/v1", "key-a", last_model="model-a"))
+        self.store.save_provider(Provider("b", "https://b/v1", "key-b", last_model="model-b"))
+        self.io.answers = [
+            "seleccionar", "b",
+            "seleccionar", "a",
+            "seleccionar", "b",
+            "volver",
+        ]
+        dispatch(self.state, "provider")
+        self.assertEqual(self.connection.provider, "b")
+        self.assertEqual(self.connection.model, "model-b")
+        self.assertEqual(self.connection.api_key, "key-b")
+        self.assertEqual(self.store.get_config().base_url, "https://b/v1")
+        self.assertEqual(self.store.get_config().model, "model-b")
+
+    def test_provider_fallback_without_last_model_or_models(self) -> None:
+        self.store.save_provider(Provider("local", "http://127.0.0.1:11434/v1", ""))
+        self.state.models_fn = lambda *a, **kw: []
+        self.io.answers = ["seleccionar", "local", "volver"]
+        dispatch(self.state, "provider")
+        self.assertEqual(self.connection.model, "")
+        self.assertIn("Sin modelos disponibles", self.io.text())
+
+    def test_provider_edit_and_delete_active_refused(self) -> None:
+        self.store.save_provider(Provider("a", "https://a/v1", "key-a"))
+        self.store.save_provider(Provider("b", "https://b/v1", "key-b"))
+        self.connection.provider = "a"
+        self.store.save_config(self.connection.to_config())
+        self.io.answers = [
+            "editar", "b", "https://b2/v1", "", "",
+            "eliminar", "a",
+            "eliminar", "b",
+            "volver",
+        ]
+        dispatch(self.state, "provider")
+        self.assertIsNone(self.store.get_provider("b"))
+        self.assertIsNotNone(self.store.get_provider("a"))
+        self.assertIn("No se puede eliminar el provider activo", self.io.text())
+        self.assertIn("[OK] provider actualizado: b", self.io.text())
+
+    def test_model_lists_and_persists_last_model(self) -> None:
+        self.store.save_provider(Provider("groq", "https://api.groq.com/openai/v1", "k", last_model="openai/gpt-oss-20b"))
+        self.connection.provider = "groq"
+        self.connection.base_url = "https://api.groq.com/openai/v1"
+        self.connection.api_key = "k"
+        self.connection.model = "openai/gpt-oss-20b"
+        self.io.answers = ["seleccionar", "2", "volver"]
+        dispatch(self.state, "model")
+        self.assertEqual(self.connection.model, "llama-3.3-70b")
+        self.assertEqual(self.session.model, "llama-3.3-70b")
+        self.assertEqual(self.store.get_config().model, "llama-3.3-70b")
+        self.assertEqual(self.store.get_provider("groq").last_model, "llama-3.3-70b")
+        self.assertIn("* openai/gpt-oss-20b", self.io.text())
+
+    def test_model_error_still_shows_current_and_allows_manual(self) -> None:
+        self.connection.model = "m-actual"
+        self.state.models_fn = lambda *a, **kw: (_ for _ in ()).throw(ModelError("HTTP 401"))
+        self.io.answers = ["ingresar", "m-manual", "volver"]
+        dispatch(self.state, "model")
+        self.assertEqual(self.connection.model, "m-manual")
+        self.assertIn("current: * m-actual", self.io.text())
+        self.assertIn("No se pudieron listar modelos: HTTP 401", self.io.text())
+
+    def test_session_opens_previous_restoring_cwd(self) -> None:
+        self.session.save(self.session_path)
+        other_cwd = str(self.root / "otro")
+        other = Session.new(other_cwd, "automatic")
+        other.turnos = [Turno(peticion="hola", resultado="chau")]
+        other_path = default_session_dir() / f"{other.id}.json"
+        other.save(other_path)
+        self.io.answers = ["abrir", "1", "volver"]
+        dispatch(self.state, "session")
+        self.assertEqual(self.state.session.id, other.id)
+        self.assertEqual(self.state.session.cwd, other.cwd)
+        self.assertEqual(self.state.session.mode, "automatic")
+        self.assertEqual(len(self.state.session.turnos), 1)
+        self.assertEqual(self.state.session_path, other_path)
+        self.assertTrue(self.session_path.exists())  # actual guardada al cambiar
+        self.assertIn(other.id, self.io.text())
+
+    def test_history_shows_turnos_and_action_states(self) -> None:
+        self.session.turnos = [
+            Turno(
+                peticion="leé a.txt",
+                acciones=[
+                    Accion(tool="read", arguments={"path": "a.txt"}, resultado="hola\nmundo", estado="ok"),
+                    Accion(tool="bash", arguments={"command": "ls"}, error="Rechazado por el humano.", estado="rechazado"),
+                ],
+                resultado="Dice hola.",
+            )
+        ]
+        dispatch(self.state, "history")
+        text = self.io.text()
+        self.assertIn("leé a.txt", text)
+        self.assertIn("read {'path': 'a.txt'} => ok :: hola", text)
+        self.assertIn("bash {'command': 'ls'} => rechazado", text)
+        self.assertIn("respuesta: Dice hola.", text)
+
+    def test_config_masks_key_and_shows_source(self) -> None:
+        self.connection.api_key = "sk-super-secreto-1234"
+        self.connection.reasoning_effort = "low"
+        self.connection.source = "env"
+        dispatch(self.state, "config")
+        text = self.io.text()
+        self.assertIn("****1234", text)
+        self.assertNotIn("sk-super-secreto-1234", text)
+        self.assertIn("efectiva al arrancar: env", text)
+        self.assertIn("reasoning_effort: low", text)
+
+    def test_effort_none_disables_and_persists(self) -> None:
+        self.store.save_provider(Provider("a", "https://a/v1", "k", reasoning_effort="low"))
+        self.connection.provider = "a"
+        self.connection.reasoning_effort = "low"
+        self.io.answers = ["none", "volver"]
+        dispatch(self.state, "effort")
+        self.assertIsNone(self.connection.reasoning_effort)
+        self.assertIsNone(self.store.get_config().reasoning_effort)
+        self.assertIsNone(self.store.get_provider("a").reasoning_effort)
+
+    def test_mode_discover_new_and_memory(self) -> None:
+        self.io.answers = ["automatic", "volver"]
+        dispatch(self.state, "mode")
+        self.assertEqual(self.session.mode, "automatic")
+        self.io.answers = ["terminal", "volver"]
+        dispatch(self.state, "discover")
+        self.assertIn("- bash:", self.io.text())
+        self.assertTrue(any(e.type == "discovery" for e in self.session.events))
+
+        old_id = self.session.id
+        self.io.answers = ["confirmar"]
+        dispatch(self.state, "new")
+        self.assertNotEqual(self.session.id, old_id)
+        self.assertEqual(self.session.mode, "automatic")
+        self.assertTrue((default_session_dir() / f"{old_id}.json").exists())
+
+        dispatch(self.state, "memory")
+        self.assertIn("Idea, sin datos", self.io.text())
+
+    def test_commands_use_submenus_without_args(self) -> None:
+        result = dispatch(self.state, "tools", "extra")
+        self.assertEqual(result, "ok")
+        self.assertIn("sin argumentos", self.io.text())
+        self.assertIn("- bash [exec]", self.io.text())
+        self.assertEqual(dispatch(self.state, "quit"), "quit")
+
+    def test_live_client_uses_hot_swapped_connection(self) -> None:
+        self.connection.base_url = "https://a/v1"
+        self.connection.api_key = "key-a"
+        self.connection.model = "m1"
+        live = LiveClient(self.connection)
+        captured = []
+
+        def fake_urlopen(request, timeout):
+            captured.append(
+                (request.full_url, json.loads(request.data.decode("utf-8"))["model"])
+            )
+            return _response()
+
+        self.state.models_fn = _fake_models
+        self.store.save_provider(Provider("b", "https://b/v1", "key-b", last_model="m2"))
+        self.io.answers = ["seleccionar", "b", "volver"]
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            live.chat([{"role": "user", "content": "hola"}])
+            result = _process_line(
+                self.session,
+                self.registry,
+                self.state.gate,
+                live,
+                self.session_path,
+                "/provider",
+                store=self.store,
+                state=self.state,
+            )
+            self.assertEqual(result, "ok")
+            live.chat([{"role": "user", "content": "hola"}])
+        # Primera llamada con m1; la segunda ya usa m2 del provider activado
+        self.assertEqual(
+            captured,
+            [("https://a/v1/chat/completions", "m1"), ("https://b/v1/chat/completions", "m2")],
+        )
+
+    def test_main_saves_new_session_at_its_own_path(self) -> None:
+        from yoke.cli import main
+
+        Store().save_config(Config(api_key="sk-1234", model="m1"))
+        with mock.patch("builtins.input", side_effect=["/new", "confirmar", "/quit"]):
+            with mock.patch("builtins.print") as printed:
+                code = main([])
+        self.assertEqual(code, 0)
+        files = list((default_session_dir()).glob("*.json"))
+        self.assertEqual(len(files), 2)  # anterior + nueva
+        saved = [str(call.args[0]) for call in printed.call_args_list]
+        new_id = next(
+            line.split("sesión nueva: ")[1].split()[0]
+            for line in saved
+            if "sesión nueva: " in line
+        )
+        self.assertTrue(any(f"sesión guardada: " in line and new_id in line for line in saved))
+        self.assertTrue((default_session_dir() / f"{new_id}.json").exists())
+
+    def test_mask_key(self) -> None:
+        self.assertEqual(mask_key("sk-1234"), "****1234")
+        self.assertEqual(mask_key(""), "(sin key)")
+
+
+if __name__ == "__main__":
+    unittest.main()
