@@ -3,16 +3,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from repl_operador.gate import DEFAULT_PREAPPROVED, ScriptedGate
-from repl_operador.loop import (
+from yoke.db import Store
+from yoke.gate import DEFAULT_PREAPPROVED, ScriptedGate
+from yoke.loop import (
     YokeError,
     parse_plan,
     run_tool,
     run_turn,
     selector_prompt,
 )
-from repl_operador.registry import Registry
-from repl_operador.session import Session
+from yoke.registry import Registry
+from yoke.session import Session
 
 
 class FakeClient:
@@ -41,7 +42,7 @@ class YokeLoopTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         (self.root / "a.txt").write_text("hola\nmundo\n", encoding="utf-8")
         self.session = Session.new(str(self.root), mode="manual")
-        self.registry = Registry()
+        self.registry = Registry(Store(self.root / "yoke.db"))
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -218,17 +219,17 @@ class YokeLoopTest(unittest.TestCase):
         self.assertFalse((self.root / "b.txt").exists())
 
     def test_selector_unknown_tool_is_unsupported(self) -> None:
-        client = FakeClient(plan(tool_req("listá", "list")))
+        client = FakeClient(plan(tool_req("usá git", "git")))
         gate = ScriptedGate([])
         answer = run_turn(
             self.session,
             self.registry,
             gate,
             client,
-            "listá",
+            "usá git",
             DEFAULT_PREAPPROVED,
         )
-        self.assertEqual(answer, "No se pudo manejar la petición: listá")
+        self.assertEqual(answer, "No se pudo manejar la petición: usá git")
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(len(gate.seen), 0)
 

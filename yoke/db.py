@@ -1,0 +1,378 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterator
+
+from .models import Risk, ToolManifest
+
+DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
+
+# Contenido de arranque del catálogo: editable en sqlite, no código fijo.
+BOOTSTRAP_TOOLS: tuple[dict, ...] = (
+    {
+        "nombre": "read",
+        "descripcion": "Lee un archivo de texto, con offset y límite de líneas.",
+        "risk": Risk.READ.value,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Ruta del archivo."},
+                "offset": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Línea inicial, 1-indexada.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5000,
+                    "description": "Máximo de líneas.",
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        "tags": ["archivo", "texto", "leer"],
+    },
+    {
+        "nombre": "write",
+        "descripcion": "Crea o sobrescribe un archivo de texto; crea directorios padres.",
+        "risk": Risk.WRITE.value,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Ruta del archivo."},
+                "content": {
+                    "type": "string",
+                    "description": "Contenido completo a escribir.",
+                },
+            },
+            "required": ["path", "content"],
+            "additionalProperties": False,
+        },
+        "tags": ["escribir", "archivo", "crear", "sobrescribir"],
+    },
+    {
+        "nombre": "edit",
+        "descripcion": "Reemplaza una única aparición exacta de texto en un archivo.",
+        "risk": Risk.WRITE.value,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Ruta del archivo."},
+                "old": {
+                    "type": "string",
+                    "description": "Texto exacto existente; debe aparecer una vez.",
+                },
+                "new": {
+                    "type": "string",
+                    "description": "Texto de reemplazo.",
+                },
+            },
+            "required": ["path", "old", "new"],
+            "additionalProperties": False,
+        },
+        "tags": ["editar", "reemplazar", "parche", "archivo"],
+    },
+    {
+        "nombre": "search",
+        "descripcion": "Busca texto en un archivo o directorio, sin abrir red.",
+        "risk": Risk.READ.value,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Texto a buscar."},
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "Archivo o directorio raíz de la búsqueda; por defecto el cwd."
+                    ),
+                },
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+        "tags": ["buscar", "grep", "texto", "archivo", "directorio"],
+    },
+    {
+        "nombre": "list",
+        "descripcion": "Lista archivos y carpetas de un directorio.",
+        "risk": Risk.READ.value,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "Directorio a listar; por defecto el cwd."
+                    ),
+                },
+            },
+            "required": [],
+            "additionalProperties": False,
+        },
+        "tags": ["listar", "directorio", "archivos", "carpeta", "ls"],
+    },
+    {
+        "nombre": "bash",
+        "descripcion": "Ejecuta un comando de shell en el cwd con timeout.",
+        "risk": Risk.EXEC.value,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "Comando de shell a ejecutar.",
+                },
+            },
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+        "tags": ["ejecutar", "comando", "shell", "terminal"],
+    },
+)
+
+
+@dataclass
+class Config:
+    base_url: str = DEFAULT_BASE_URL
+    api_key: str = ""
+    model: str = ""
+    reasoning_effort: str | None = None
+
+
+def default_db_path() -> Path:
+    base = os.environ.get("XDG_DATA_HOME")
+    root = Path(base) if base else Path.home() / ".local" / "share"
+    return root / "yoke" / "yoke.db"
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.lower())
+
+
+def _affine(token: str, word: str) -> bool:
+    if token == word:
+        return True
+    if len(token) < 3 or len(word) < 3:
+        return False
+    return token.startswith(word) or word.startswith(token)
+
+
+class Store:
+    """Persistencia sqlite separada de la sesión efímera."""
+
+    def __init__(self, path: Path | str | None = None) -> None:
+        self.path = Path(path) if path is not None else default_db_path()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+        self._bootstrap_tools()
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self._connection() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS config (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    base_url TEXT NOT NULL,
+                    api_key TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    reasoning_effort TEXT
+                );
+                CREATE TABLE IF NOT EXISTS tools (
+                    nombre TEXT PRIMARY KEY,
+                    descripcion TEXT NOT NULL,
+                    risk TEXT NOT NULL,
+                    parameters TEXT NOT NULL,
+                    tags TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS execution_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    timestamp REAL NOT NULL,
+                    tool TEXT NOT NULL,
+                    arguments TEXT NOT NULL,
+                    resultado_o_error TEXT NOT NULL,
+                    estado TEXT NOT NULL
+                );
+                """
+            )
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(tools)")}
+            if "tags" not in cols:
+                conn.execute("DROP TABLE IF EXISTS tools")
+                conn.execute(
+                    """
+                    CREATE TABLE tools (
+                        nombre TEXT PRIMARY KEY,
+                        descripcion TEXT NOT NULL,
+                        risk TEXT NOT NULL,
+                        parameters TEXT NOT NULL,
+                        tags TEXT NOT NULL
+                    )
+                    """
+                )
+
+    def _bootstrap_tools(self) -> None:
+        with self._connection() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM tools").fetchone()[0]
+            if count:
+                return
+            conn.executemany(
+                "INSERT INTO tools (nombre, descripcion, risk, parameters, tags) "
+                "VALUES (:nombre, :descripcion, :risk, :parameters, :tags)",
+                [
+                    {
+                        **tool,
+                        "parameters": json.dumps(
+                            tool["parameters"], ensure_ascii=False
+                        ),
+                        "tags": json.dumps(tool["tags"], ensure_ascii=False),
+                    }
+                    for tool in BOOTSTRAP_TOOLS
+                ],
+            )
+
+    def get_config(self) -> Config:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT base_url, api_key, model, reasoning_effort "
+                "FROM config WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            return Config()
+        return Config(
+            base_url=row[0],
+            api_key=row[1],
+            model=row[2],
+            reasoning_effort=row[3] or None,
+        )
+
+    def save_config(self, config: Config) -> None:
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT INTO config (id, base_url, api_key, model, reasoning_effort) "
+                "VALUES (1, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "base_url=excluded.base_url, api_key=excluded.api_key, "
+                "model=excluded.model, reasoning_effort=excluded.reasoning_effort",
+                (
+                    config.base_url,
+                    config.api_key,
+                    config.model,
+                    config.reasoning_effort,
+                ),
+            )
+
+    def _manifest(self, row: sqlite3.Row) -> ToolManifest:
+        return ToolManifest(
+            name=row["nombre"],
+            description=row["descripcion"],
+            parameters=json.loads(row["parameters"]),
+            risk=Risk(row["risk"]),
+            tags=tuple(json.loads(row["tags"])),
+        )
+
+    def active_tools(self) -> list[ToolManifest]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT nombre, descripcion, risk, parameters, tags FROM tools "
+                "ORDER BY rowid"
+            ).fetchall()
+        return [self._manifest(row) for row in rows]
+
+    def get_tool(self, name: str) -> ToolManifest | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT nombre, descripcion, risk, parameters, tags FROM tools "
+                "WHERE nombre = ?",
+                (name,),
+            ).fetchone()
+        return self._manifest(row) if row is not None else None
+
+    def discover(self, query: str) -> list[ToolManifest]:
+        tokens = [t for t in _words(query) if t]
+        if not tokens:
+            return []
+        scored: list[tuple[int, ToolManifest]] = []
+        for manifest in self.active_tools():
+            haystack = " ".join(
+                (
+                    manifest.name,
+                    manifest.description,
+                    *manifest.tags,
+                    json.dumps(manifest.parameters, ensure_ascii=False),
+                )
+            ).lower()
+            words = _words(haystack)
+            score = sum(
+                1
+                for token in tokens
+                if any(_affine(token, word) for word in words)
+            )
+            if score:
+                scored.append((score, manifest))
+        scored.sort(key=lambda item: (-item[0], item[1].name))
+        return [manifest for _, manifest in scored]
+
+    def log_execution(
+        self,
+        session_id: str,
+        timestamp: float,
+        tool: str,
+        arguments: dict,
+        resultado_o_error: str,
+        estado: str,
+    ) -> None:
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT INTO execution_log "
+                "(session_id, timestamp, tool, arguments, resultado_o_error, estado) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    timestamp,
+                    tool,
+                    json.dumps(arguments, ensure_ascii=False),
+                    resultado_o_error,
+                    estado,
+                ),
+            )
+
+    def executions(self, limit: int = 100) -> list[dict]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT session_id, timestamp, tool, arguments, "
+                "resultado_o_error, estado FROM execution_log "
+                "ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "session_id": row["session_id"],
+                "timestamp": row["timestamp"],
+                "tool": row["tool"],
+                "arguments": json.loads(row["arguments"]),
+                "resultado_o_error": row["resultado_o_error"],
+                "estado": row["estado"],
+            }
+            for row in rows
+        ]

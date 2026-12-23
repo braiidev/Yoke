@@ -17,7 +17,7 @@ entre el usuario y el modelo, con dos pasadas sobre el mismo modelo:
    respuesta final, para que el modelo no invente ni mienta.
 
 El modelo se conecta a una API compatible OpenAI (Groq u otra) mediante
-variables de entorno. Sin `REPL_OPERADOR_API_KEY` y `REPL_OPERADOR_MODEL` el
+variables de entorno. Sin `YOKE_API_KEY` y `YOKE_MODEL` el
 REPL no arranca: el operador es siempre IA.
 
 Referencia de comportamiento: pi (harness mínimo, herramientas declaradas,
@@ -137,7 +137,7 @@ Archivo JSON con log de eventos y mensajes. Eventos: `user_message`,
 `mode_change`. Sirve para auditar, reanudar y exportar. Sin claves de API. Sin
 caché de ayuda.
 
-Las sesiones viven en `~/.local/share/repl-operador/sessions/` o bajo
+Las sesiones viven en `~/.local/share/yoke/sessions/` o bajo
 `XDG_DATA_HOME` si está definido.
 
 ## 7. Arquitectura y contratos
@@ -215,9 +215,9 @@ erDiagram
 - Ampliar concatenación más allá de 3 peticiones o a más niveles: pendiente.
 - Dónde viven configuración y logs: por definir; sesiones ya definidas en §6.
 - Conexión (`yoke connect`): idea futura para persistir proveedor, modelo y
-  clave; hoy se usan `REPL_OPERADOR_API_KEY`, `REPL_OPERADOR_MODEL`,
-  `REPL_OPERADOR_BASE_URL`, `REPL_OPERADOR_TIMEOUT` (segundos por llamada,
-  default 60) y `REPL_OPERADOR_REASONING_EFFORT` (opcional; si está definida se
+  clave; hoy se usan `YOKE_API_KEY`, `YOKE_MODEL`,
+  `YOKE_BASE_URL`, `YOKE_TIMEOUT` (segundos por llamada,
+  default 60) y `YOKE_REASONING_EFFORT` (opcional; si está definida se
   envía en el payload, por ejemplo `low` para `gpt-oss-20b` en Groq). Groq
   (`https://api.groq.com/openai/v1`) probado con `openai/gpt-oss-20b`; Gemini
   expone endpoint compatible OpenAI, pendiente de probar con clave.

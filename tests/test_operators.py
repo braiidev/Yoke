@@ -1,11 +1,14 @@
 import io
 import json
+import tempfile
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
 from unittest import mock
 
-from repl_operador import cli
-from repl_operador.operators import OpenAIClient
+from yoke import cli
+from yoke.db import DEFAULT_BASE_URL, Config, Store
+from yoke.operators import OpenAIClient
 
 
 def _response(content: str = '{"ok":true}') -> mock.MagicMock:
@@ -46,30 +49,76 @@ class OpenAIClientTest(unittest.TestCase):
         self.assertEqual(captured["payload"]["reasoning_effort"], "low")
         self.assertEqual(
             captured["headers"].get("User-agent"),
-            f"repl-operador/{cli.__version__}",
+            f"yoke/{cli.__version__}",
         )
+
+    def _client(self, env: dict, config: Config | None = None):
+        with tempfile.TemporaryDirectory() as temp:
+            store = Store(Path(temp) / "yoke.db")
+            if config is not None:
+                store.save_config(config)
+            session = mock.MagicMock()
+            with redirect_stdout(io.StringIO()):
+                with mock.patch.dict("os.environ", env, clear=True):
+                    return cli._client_from_env(session, store)
 
     def test_client_from_env_reads_reasoning_effort(self) -> None:
         env = {
-            "REPL_OPERADOR_API_KEY": "key",
-            "REPL_OPERADOR_MODEL": "model",
-            "REPL_OPERADOR_REASONING_EFFORT": " low ",
+            "YOKE_API_KEY": "key",
+            "YOKE_MODEL": "model",
+            "YOKE_REASONING_EFFORT": " low ",
         }
-        session = mock.MagicMock()
-        with mock.patch.dict("os.environ", env, clear=True):
-            client = cli._client_from_env(session)
+        client = self._client(env)
         self.assertEqual(client.reasoning_effort, "low")
 
     def test_client_from_env_without_reasoning_effort(self) -> None:
         env = {
-            "REPL_OPERADOR_API_KEY": "key",
-            "REPL_OPERADOR_MODEL": "model",
+            "YOKE_API_KEY": "key",
+            "YOKE_MODEL": "model",
         }
-        session = mock.MagicMock()
-        with redirect_stdout(io.StringIO()):
-            with mock.patch.dict("os.environ", env, clear=True):
-                client = cli._client_from_env(session)
+        client = self._client(env)
         self.assertIsNone(client.reasoning_effort)
+
+    def test_client_falls_back_to_sqlite_config(self) -> None:
+        config = Config(
+            base_url="https://db.example/v1",
+            api_key="db-key",
+            model="db-model",
+            reasoning_effort="medium",
+        )
+        client = self._client({}, config)
+        self.assertEqual(client.base_url, "https://db.example/v1")
+        self.assertEqual(client.api_key, "db-key")
+        self.assertEqual(client.model, "db-model")
+        self.assertEqual(client.reasoning_effort, "medium")
+
+    def test_env_overrides_sqlite_config(self) -> None:
+        config = Config(
+            base_url="https://db.example/v1",
+            api_key="db-key",
+            model="db-model",
+            reasoning_effort="medium",
+        )
+        client = self._client(
+            {
+                "YOKE_API_KEY": "env-key",
+                "YOKE_MODEL": "env-model",
+                "YOKE_BASE_URL": "https://env.example/v1",
+                "YOKE_REASONING_EFFORT": "low",
+            },
+            config,
+        )
+        self.assertEqual(client.base_url, "https://env.example/v1")
+        self.assertEqual(client.api_key, "env-key")
+        self.assertEqual(client.model, "env-model")
+        self.assertEqual(client.reasoning_effort, "low")
+
+    def test_hardcoded_default_base_url(self) -> None:
+        client = self._client({"YOKE_API_KEY": "key", "YOKE_MODEL": "model"})
+        self.assertEqual(client.base_url, DEFAULT_BASE_URL)
+
+    def test_client_none_without_config(self) -> None:
+        self.assertIsNone(self._client({}))
 
 
 if __name__ == "__main__":

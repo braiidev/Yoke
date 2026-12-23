@@ -1,4 +1,4 @@
-# AGENTS — repl-operador
+# AGENTS — Yoke
 
 Capa 1 del manual. Precedencia: seguridad y permisos > verificación > método >
 formato > estilo.
@@ -12,10 +12,11 @@ humana. Diseño, método y arquitectura: `DISCOVERY.md`. Cola y estado:
 ## Dónde
 | Qué | Ruta |
 |---|---|
-| Código | `~/Dev/repl-operador` |
-| Sesiones | `~/.local/share/repl-operador/sessions/` |
-| Configuración | por definir |
-| Logs y estado | por definir |
+| Código | `~/Dev/Yoke` |
+| Binario | `yoke` (`yoke = "yoke.cli:main"`) |
+| Sesiones | `~/.local/share/yoke/sessions/` |
+| Configuración | `~/.local/share/yoke/yoke.db` (sqlite) |
+| Logs y estado | `~/.local/share/yoke/yoke.db` (tabla `execution_log`) |
 
 ## Con qué
 Python 3.14, solo biblioteca estándar.

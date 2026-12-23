@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .db import Store
 from .gate import DEFAULT_PREAPPROVED, TerminalGate
 from .loop import YokeError, run_turn
 from .operators import OpenAIClient
@@ -27,22 +28,27 @@ Automático: lo preaprobado (read, search) corre sin pausa; el resto pausa.
 """
 
 
-def _client_from_env(session: Session) -> OpenAIClient | None:
-    api_key = os.environ.get("REPL_OPERADOR_API_KEY")
-    model = os.environ.get("REPL_OPERADOR_MODEL") or session.model
-    base_url = os.environ.get(
-        "REPL_OPERADOR_BASE_URL", "https://api.groq.com/openai/v1"
+def _client_from_env(
+    session: Session, store: Store | None = None
+) -> OpenAIClient | None:
+    """Precedencia: variable de entorno > Configuración en sqlite > default."""
+    config = (store or Store()).get_config()
+    api_key = os.environ.get("YOKE_API_KEY") or config.api_key
+    model = (
+        os.environ.get("YOKE_MODEL") or config.model or session.model
     )
+    base_url = os.environ.get("YOKE_BASE_URL") or config.base_url
     if not api_key or not model:
         return None
     session.model = model
     try:
-        timeout = float(os.environ.get("REPL_OPERADOR_TIMEOUT", "60"))
+        timeout = float(os.environ.get("YOKE_TIMEOUT", "60"))
     except ValueError:
         timeout = 60.0
     reasoning_effort = (
-        os.environ.get("REPL_OPERADOR_REASONING_EFFORT") or ""
-    ).strip() or None
+        (os.environ.get("YOKE_REASONING_EFFORT") or "").strip()
+        or config.reasoning_effort
+    )
     return OpenAIClient(
         base_url,
         api_key,
@@ -53,7 +59,7 @@ def _client_from_env(session: Session) -> OpenAIClient | None:
 
 
 def _banner(session: Session, registry: Registry, session_path: Path) -> None:
-    print(f"repl-operador {__version__}")
+    print(f"Yoke {__version__}")
     print(f"sesión: {session.id}  {session_path}")
     print(f"cwd: {session.cwd}")
     print(f"operador: IA ({session.model})  modo: {session.mode}")
@@ -142,7 +148,7 @@ def _process_line(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="repl-operador")
+    parser = argparse.ArgumentParser(prog="yoke")
     parser.add_argument("--session", type=Path, help="Archivo JSON de sesión.")
     parser.add_argument(
         "--mode", choices=["manual", "automatic"], default="manual"
@@ -160,12 +166,13 @@ def main(argv: list[str] | None = None) -> int:
             default_session_dir() / f"{session.id}.json"
         )
 
-    registry = Registry()
-    client = _client_from_env(session)
+    store = Store()
+    registry = Registry(store)
+    client = _client_from_env(session, store)
     if client is None:
         print(
-            "Operador IA sin configuración: definí REPL_OPERADOR_API_KEY y "
-            "REPL_OPERADOR_MODEL.",
+            "Operador IA sin configuración: definí YOKE_API_KEY y "
+            "YOKE_MODEL, o usá /connect.",
             file=sys.stderr,
         )
         return 2

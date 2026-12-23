@@ -1,0 +1,129 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from yoke.db import Config, Store
+from yoke.models import Risk
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "yoke.db"
+        self.store = Store(self.path)
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def test_three_tables_created(self) -> None:
+        with sqlite3.connect(self.path) as conn:
+            names = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+        self.assertTrue({"config", "tools", "execution_log"} <= names)
+
+    def test_bootstrap_six_tools(self) -> None:
+        tools = self.store.active_tools()
+        self.assertEqual(
+            [t.name for t in tools],
+            ["read", "write", "edit", "search", "list", "bash"],
+        )
+        self.assertEqual(
+            [t.risk for t in tools],
+            [
+                Risk.READ,
+                Risk.WRITE,
+                Risk.WRITE,
+                Risk.READ,
+                Risk.READ,
+                Risk.EXEC,
+            ],
+        )
+        self.assertIsNotNone(self.store.get_tool("list"))
+        self.assertIsNone(self.store.get_tool("git"))
+        self.assertEqual(self.store.get_tool("bash").tags, ("ejecutar", "comando", "shell", "terminal"))
+        self.assertEqual(self.store.get_tool("search").tags, ("buscar", "grep", "texto", "archivo", "directorio"))
+        self.assertIn("ls", self.store.get_tool("list").tags)
+
+    def test_catalog_edit_survives_new_store(self) -> None:
+        with sqlite3.connect(self.path) as conn:
+            conn.execute(
+                "UPDATE tools SET risk = ? WHERE nombre = ?",
+                (Risk.READ.value, "bash"),
+            )
+        reopened = Store(self.path)
+        self.assertEqual(reopened.get_tool("bash").risk, Risk.READ)
+        self.assertEqual(len(reopened.active_tools()), 6)
+
+    def test_discover_over_sqlite_catalog(self) -> None:
+        names = [m.name for m in self.store.discover("listar directorio")]
+        self.assertIn("list", names)
+        names = [m.name for m in self.store.discover("buscar texto")]
+        self.assertIn("search", names)
+
+    def test_old_db_without_tags_is_rebuilt(self) -> None:
+        path = Path(self.temp.name) / "old.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE config (id INTEGER PRIMARY KEY CHECK (id = 1), base_url TEXT, api_key TEXT, model TEXT, reasoning_effort TEXT);
+            CREATE TABLE tools (nombre TEXT PRIMARY KEY, descripcion TEXT NOT NULL, risk TEXT NOT NULL, parameters TEXT NOT NULL);
+            CREATE TABLE execution_log (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, timestamp REAL, tool TEXT, arguments TEXT, resultado_o_error TEXT, estado TEXT);
+            INSERT INTO tools VALUES ('read','d','read','{}');
+            """
+        )
+        conn.commit()
+        conn.close()
+        store = Store(path)
+        self.assertEqual([m.name for m in store.active_tools()], ["read", "write", "edit", "search", "list", "bash"])
+        self.assertEqual([m.name for m in store.discover("terminal")], ["bash"])
+        self.assertEqual([m.name for m in store.discover("grep")], ["search"])
+
+    def test_config_single_row(self) -> None:
+        self.assertEqual(self.store.get_config(), Config())
+        self.store.save_config(
+            Config(
+                base_url="https://api.example/v1",
+                api_key="secret",
+                model="demo",
+                reasoning_effort="low",
+            )
+        )
+        self.store.save_config(Config(api_key="otra", model="otro"))
+        with sqlite3.connect(self.path) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM config").fetchone()[0]
+        self.assertEqual(count, 1)
+        self.assertEqual(self.store.get_config().api_key, "otra")
+        self.assertEqual(self.store.get_config().model, "otro")
+        self.assertIsNone(self.store.get_config().reasoning_effort)
+
+    def test_execution_log_is_append_only_audit(self) -> None:
+        self.store.log_execution(
+            "ses1", 1.0, "read", {"path": "a.txt"}, "hola", "ok"
+        )
+        self.store.log_execution(
+            "ses2", 2.0, "bash", {"command": "rm -rf x"}, "Rechazado", "rechazado"
+        )
+        rows = self.store.executions()
+        self.assertEqual([r["estado"] for r in rows], ["rechazado", "ok"])
+        self.assertEqual(rows[1]["arguments"], {"path": "a.txt"})
+        self.assertEqual(rows[0]["session_id"], "ses2")
+
+    def test_default_path_respects_xdg_data_home(self) -> None:
+        with mock.patch.dict(
+            "os.environ", {"XDG_DATA_HOME": self.temp.name}
+        ):
+            from yoke.db import default_db_path
+
+            self.assertEqual(
+                default_db_path(), Path(self.temp.name) / "yoke" / "yoke.db"
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

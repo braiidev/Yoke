@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from repl_operador.tools import ToolError, execute
+from yoke.tools import ToolError, execute
 
 
 class ToolsTest(unittest.TestCase):
@@ -72,6 +72,17 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(output, "Sin coincidencias.")
         with self.assertRaises(ToolError):
             execute("search", {"query": "x", "path": "no_existe.txt"}, str(self.root))
+
+    def test_list(self) -> None:
+        output = execute("list", {}, str(self.root))
+        self.assertIn("a.txt", output)
+        self.assertIn("sub/", output)
+        self.assertIn("2 entradas", output)
+        self.assertIn("b.txt", execute("list", {"path": "sub"}, str(self.root)))
+        with self.assertRaises(ToolError):
+            execute("list", {"path": "a.txt"}, str(self.root))
+        with self.assertRaises(ToolError):
+            execute("list", {"path": "no_existe"}, str(self.root))
 
     def test_missing_file(self) -> None:
         with self.assertRaises(ToolError):

@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from repl_operador.session import Session
+from yoke.session import Session
 
 
 class SessionTest(unittest.TestCase):

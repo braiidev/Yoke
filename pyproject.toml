@@ -1,11 +1,11 @@
 [project]
-name = "repl-operador"
+name = "yoke"
 version = "0.1.0"
 description = "Agent harness de terminal con operador IA (Yoke) y puerta humana"
 requires-python = ">=3.11"
 
 [project.scripts]
-repl-operador = "repl_operador.cli:main"
+yoke = "yoke.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

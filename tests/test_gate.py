@@ -1,7 +1,7 @@
 import unittest
 
-from repl_operador.gate import DEFAULT_PREAPPROVED, needs_approval
-from repl_operador.registry import Registry
+from yoke.gate import DEFAULT_PREAPPROVED, needs_approval
+from yoke.registry import Registry
 
 
 class GateTest(unittest.TestCase):

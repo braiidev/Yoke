@@ -1,4 +1,4 @@
-# repl-operador
+# Yoke
 
 Agent harness de terminal en Python: REPL con operador IA (Yoke: selector +
 humanizador), cinco herramientas fijas, registro declarativo y puerta humana.
@@ -10,20 +10,20 @@ humanizador), cinco herramientas fijas, registro declarativo y puerta humana.
 ## Uso
 
 ```bash
-export REPL_OPERADOR_API_KEY=...
-export REPL_OPERADOR_MODEL=...
-export REPL_OPERADOR_BASE_URL=https://api.groq.com/openai/v1  # opcional
-export REPL_OPERADOR_TIMEOUT=60  # opcional, segundos por llamada al modelo
-export REPL_OPERADOR_REASONING_EFFORT=low  # opcional, solo proveedores que lo soportan
+export YOKE_API_KEY=...
+export YOKE_MODEL=...
+export YOKE_BASE_URL=https://api.groq.com/openai/v1  # opcional
+export YOKE_TIMEOUT=60  # opcional, segundos por llamada al modelo
+export YOKE_REASONING_EFFORT=low  # opcional, solo proveedores que lo soportan
 
-python3 -m repl_operador
-python3 -m repl_operador --mode automatic
-python3 -m repl_operador --once "leé un archivo y buscá una palabra"
+python3 -m yoke
+python3 -m yoke --mode automatic
+python3 -m yoke --once "leé un archivo y buscá una palabra"
 ```
 
 Herramientas siempre disponibles: `read`, `write`, `edit`, `bash` y `search`
-(local, sin red). El operador es siempre una IA: sin `REPL_OPERADOR_API_KEY` y
-`REPL_OPERADOR_MODEL` el REPL sale con código 2.
+(local, sin red). El operador es siempre una IA: sin `YOKE_API_KEY` y
+`YOKE_MODEL` el REPL sale con código 2.
 
 - **Manual** (default): cada propuesta de herramienta se pausa y se aprueba.
 - **Automático:** corre sin pausa lo preaprobado (`read`, `search`); `write`,
@@ -34,16 +34,16 @@ Herramientas siempre disponibles: `read`, `write`, `edit`, `bash` y `search`
 - Comandos de control: `/discover`, `/tools`, `/mode`, `/session`, `/help`,
   `/quit`.
 - Para un servidor local compatible OpenAI (por ejemplo `llama-server`):
-  `REPL_OPERADOR_BASE_URL=http://127.0.0.1:8091/v1`, una API key cualquiera y
-  el id del modelo servido; subí `REPL_OPERADOR_TIMEOUT` si el equipo tarda
+  `YOKE_BASE_URL=http://127.0.0.1:8091/v1`, una API key cualquiera y
+  el id del modelo servido; subí `YOKE_TIMEOUT` si el equipo tarda
   en prefijar el prompt.
 
 ## Proveedores
 
-- **Groq**: `REPL_OPERADOR_BASE_URL=https://api.groq.com/openai/v1` (default);
+- **Groq**: `YOKE_BASE_URL=https://api.groq.com/openai/v1` (default);
   probado con `openai/gpt-oss-20b`. El cliente manda un `User-Agent` propio
   para evitar el bloqueo `HTTP 403 error code: 1010` de Cloudflare. Con
-  `gpt-oss-20b` conviene `REPL_OPERADOR_REASONING_EFFORT=low`: sin él razona
+  `gpt-oss-20b` conviene `YOKE_REASONING_EFFORT=low`: sin él razona
   hasta agotar tokens y devuelve salida vacía; Groq acepta `low`, `medium` o
   `high`.
 - **Gemini**: endpoint compatible OpenAI en
@@ -51,6 +51,6 @@ Herramientas siempre disponibles: `read`, `write`, `edit`, `bash` y `search`
   probar con clave.
 - **Local (`llama-server`)**: funciona, pero en este equipo el prefill es
   demasiado lento (~60 s para el prompt del selector); por eso existe
-  `REPL_OPERADOR_TIMEOUT`.
+  `YOKE_TIMEOUT`.
 - `yoke connect` (guardar proveedor/modelo/clave en configuración) queda como
   idea en `TODO.md`.

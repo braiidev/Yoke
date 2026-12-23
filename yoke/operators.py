@@ -40,7 +40,7 @@ class OpenAIClient:
             headers={
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
-                "User-Agent": f"repl-operador/{__version__}",
+                "User-Agent": f"yoke/{__version__}",
             },
             method="POST",
         )

@@ -30,6 +30,8 @@ def execute(name: str, args: dict, cwd: str) -> str:
         return _bash(args, cwd)
     if name == "search":
         return _search(args, cwd)
+    if name == "list":
+        return _list(args, cwd)
     raise ToolError(f"Herramienta no implementada: {name}")
 
 
@@ -173,3 +175,19 @@ def _search(args: dict, cwd: str) -> str:
     if truncated:
         return "\n".join(hits) + "\n(truncado a 100 coincidencias)"
     return "\n".join(hits) if hits else "Sin coincidencias."
+
+
+def _list(args: dict, cwd: str) -> str:
+    target = _resolve(cwd, str(args.get("path") or "."))
+    if not target.is_dir():
+        raise ToolError(f"No es un directorio: {target}")
+    try:
+        entries = sorted(
+            target.iterdir(), key=lambda path: (not path.is_dir(), path.name.lower())
+        )
+    except OSError as exc:
+        raise ToolError(f"No se pudo listar {target}: {exc}") from exc
+    if not entries:
+        return f"{target} (vacío)"
+    lines = [f"{path.name}/" if path.is_dir() else path.name for path in entries]
+    return f"{target} ({len(entries)} entradas)\n" + "\n".join(lines)

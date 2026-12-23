@@ -13,7 +13,7 @@ from .models import Event
 def default_session_dir() -> Path:
     base = os.environ.get("XDG_DATA_HOME")
     root = Path(base) if base else Path.home() / ".local" / "share"
-    return root / "repl-operador" / "sessions"
+    return root / "yoke" / "sessions"
 
 
 @dataclass
