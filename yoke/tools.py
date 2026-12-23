@@ -172,9 +172,13 @@ def _search(args: dict, cwd: str) -> str:
                     break
             if truncated:
                 break
+    count = len(hits)
+    header = f"{count} coincidencia" if count == 1 else f"{count} coincidencias"
     if truncated:
-        return "\n".join(hits) + "\n(truncado a 100 coincidencias)"
-    return "\n".join(hits) if hits else "Sin coincidencias."
+        header += " (truncado a 100)"
+    if not hits:
+        return header
+    return header + "\n" + "\n".join(hits)
 
 
 def _list(args: dict, cwd: str) -> str:

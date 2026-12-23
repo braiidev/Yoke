@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import __version__
 from .db import Store
-from .gate import DEFAULT_PREAPPROVED, TerminalGate
+from .gate import TerminalGate
 from .loop import YokeError, run_turn
 from .operators import OpenAIClient
 from .registry import Registry
@@ -139,7 +139,6 @@ def _process_line(
             gate,
             client,
             stripped,
-            DEFAULT_PREAPPROVED,
             store=store,
         )
     except YokeError as exc:

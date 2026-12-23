@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from yoke.db import Store
-from yoke.gate import DEFAULT_PREAPPROVED, ScriptedGate
+from yoke.gate import ScriptedGate
 from yoke.loop import (
     YokeError,
     parse_plan,
@@ -61,7 +61,6 @@ class YokeLoopTest(unittest.TestCase):
             gate,
             client,
             "Leé a.txt",
-            DEFAULT_PREAPPROVED,
             store=self.store,
         )
         self.assertEqual(answer, "El archivo dice hola y mundo.")
@@ -102,7 +101,7 @@ class YokeLoopTest(unittest.TestCase):
             "Hola.",
         )
         gate = ScriptedGate([])
-        run_turn(self.session, self.registry, gate, client, "hola", DEFAULT_PREAPPROVED, store=self.store)
+        run_turn(self.session, self.registry, gate, client, "hola", store=self.store)
         selector_msg = client.calls[0][0]["content"]
         self.assertNotIn("secreto viejo", selector_msg)
         self.assertNotIn("respuesta vieja", selector_msg)
@@ -112,13 +111,13 @@ class YokeLoopTest(unittest.TestCase):
     def test_selector_receives_previous_turn_only(self) -> None:
         # turno 1
         client1 = FakeClient(plan({"text": "primero", "kind": "chat"}), "r1")
-        run_turn(self.session, self.registry, ScriptedGate([]), client1, "primero", DEFAULT_PREAPPROVED, store=self.store)
+        run_turn(self.session, self.registry, ScriptedGate([]), client1, "primero", store=self.store)
         # turno 2
         client2 = FakeClient(plan({"text": "segundo", "kind": "chat"}), "r2")
-        run_turn(self.session, self.registry, ScriptedGate([]), client2, "segundo", DEFAULT_PREAPPROVED, store=self.store)
+        run_turn(self.session, self.registry, ScriptedGate([]), client2, "segundo", store=self.store)
         # turno 3: debe ver turno 2 completo, no turno 1 ni session.messages
         client3 = FakeClient(plan({"text": "tercero", "kind": "chat"}), "r3")
-        run_turn(self.session, self.registry, ScriptedGate([]), client3, "tercero", DEFAULT_PREAPPROVED, store=self.store)
+        run_turn(self.session, self.registry, ScriptedGate([]), client3, "tercero", store=self.store)
         selector_msg = client3.calls[0][0]["content"]
         self.assertIn('"peticion": "segundo"', selector_msg)
         self.assertIn('"resultado": "r2"', selector_msg)
@@ -133,7 +132,7 @@ class YokeLoopTest(unittest.TestCase):
         )
         gate = ScriptedGate([False])
         answer = run_turn(
-            self.session, self.registry, gate, client, "Leé a.txt", DEFAULT_PREAPPROVED, store=self.store
+            self.session, self.registry, gate, client, "Leé a.txt", store=self.store
         )
         self.assertIn("rechazado", answer.lower())
         payload = json.loads(client.calls[1][1]["content"])
@@ -151,7 +150,7 @@ class YokeLoopTest(unittest.TestCase):
         )
         gate = ScriptedGate([])
         answer = run_turn(
-            self.session, self.registry, gate, client, "hablemos de algo", DEFAULT_PREAPPROVED, store=self.store
+            self.session, self.registry, gate, client, "hablemos de algo", store=self.store
         )
         self.assertEqual(answer, "Claro, hablemos.")
         self.assertEqual(len(gate.seen), 0)
@@ -167,7 +166,7 @@ class YokeLoopTest(unittest.TestCase):
         )
         gate = ScriptedGate([])
         answer = run_turn(
-            self.session, self.registry, gate, client, "dime el clima en mi ciudad", DEFAULT_PREAPPROVED, store=self.store
+            self.session, self.registry, gate, client, "dime el clima en mi ciudad", store=self.store
         )
         self.assertEqual(answer, "No se pudo manejar la petición: dime el clima en mi ciudad")
         self.assertEqual(len(client.calls), 1)  # sin humanizador
@@ -185,7 +184,7 @@ class YokeLoopTest(unittest.TestCase):
         )
         gate = ScriptedGate([True, True])
         answer = run_turn(
-            self.session, self.registry, gate, client, "Leé a.txt y buscá mundo", DEFAULT_PREAPPROVED, store=self.store
+            self.session, self.registry, gate, client, "Leé a.txt y buscá mundo", store=self.store
         )
         self.assertEqual(answer, "Leí a.txt y encontré mundo.")
         self.assertEqual([p.tool for p in gate.seen], ["read", "search"])
@@ -202,7 +201,7 @@ class YokeLoopTest(unittest.TestCase):
         client = FakeClient(plan(*requests))
         gate = ScriptedGate([])
         with self.assertRaises(YokeError) as ctx:
-            run_turn(self.session, self.registry, gate, client, "cuatro cosas", DEFAULT_PREAPPROVED, store=self.store)
+            run_turn(self.session, self.registry, gate, client, "cuatro cosas", store=self.store)
         self.assertIn("Máximo 3", str(ctx.exception))
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(len(gate.seen), 0)
@@ -212,37 +211,73 @@ class YokeLoopTest(unittest.TestCase):
         self.session.mode = "automatic"
         client = FakeClient(plan(tool_req("leé a.txt", "read", path="a.txt")), "ok")
         gate = ScriptedGate([])
-        run_turn(self.session, self.registry, gate, client, "Leé a.txt", DEFAULT_PREAPPROVED, store=self.store)
+        run_turn(self.session, self.registry, gate, client, "Leé a.txt", store=self.store)
         self.assertEqual(len(gate.seen), 0)
         self.assertTrue(any(e.type == "execution" for e in self.session.events))
 
-    def test_automatic_write_still_asks(self) -> None:
+    def test_automatic_write_preapproved_by_risk(self) -> None:
+        # v2: automatic preaprueba READ y WRITE; bash(exec) sigue manual
         self.session.mode = "automatic"
         client = FakeClient(
             plan(tool_req("escribí b.txt", "write", path="b.txt", content="x")),
-            "No se escribió.",
+            "Escrito.",
         )
-        gate = ScriptedGate([False])
-        run_turn(self.session, self.registry, gate, client, "Escribí b.txt", DEFAULT_PREAPPROVED, store=self.store)
-        self.assertEqual(len(gate.seen), 1)
-        self.assertFalse((self.root / "b.txt").exists())
+        gate = ScriptedGate([])
+        run_turn(self.session, self.registry, gate, client, "Escribí b.txt", store=self.store)
+        self.assertEqual(len(gate.seen), 0)
+        self.assertTrue((self.root / "b.txt").exists())
 
     def test_selector_unknown_tool_is_unsupported(self) -> None:
         client = FakeClient(plan(tool_req("usá git", "git")))
         gate = ScriptedGate([])
-        answer = run_turn(self.session, self.registry, gate, client, "usá git", DEFAULT_PREAPPROVED, store=self.store)
+        answer = run_turn(self.session, self.registry, gate, client, "usá git", store=self.store)
         self.assertEqual(answer, "No se pudo manejar la petición: usá git")
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(len(gate.seen), 0)
 
     def test_run_tool_unknown_returns_accion(self) -> None:
-        accion = run_tool(self.session, self.registry, ScriptedGate([]), "git", {}, DEFAULT_PREAPPROVED, store=self.store)
+        accion = run_tool(self.session, self.registry, ScriptedGate([]), "git", {}, store=self.store)
         self.assertEqual(accion.estado, "error")
         self.assertIn("inexistente", accion.error or "")
 
+    def test_automatic_bash_asks_but_can_be_always(self) -> None:
+        self.session.mode = "automatic"
+        client = FakeClient(
+            plan(tool_req("corré echo", "bash", command="echo hola")),
+            "ok",
+        )
+        gate = ScriptedGate(["always"])
+        run_turn(self.session, self.registry, gate, client, "corré echo", store=self.store)
+        self.assertEqual(len(gate.seen), 1)
+        # segunda vez mismo comando: no pregunta
+        client2 = FakeClient(
+            plan(tool_req("corré echo", "bash", command="echo hola")),
+            "ok2",
+        )
+        gate2 = ScriptedGate([])
+        run_turn(self.session, self.registry, gate2, client2, "corré echo", store=self.store)
+        self.assertEqual(len(gate2.seen), 0)
+        # comando distinto: vuelve a preguntar
+        client3 = FakeClient(
+            plan(tool_req("corré otra", "bash", command="echo otra")),
+            "ok3",
+        )
+        gate3 = ScriptedGate(["once"])
+        run_turn(self.session, self.registry, gate3, client3, "corré otra", store=self.store)
+        self.assertEqual(len(gate3.seen), 1)
+        # once no guardó: mismo comando vuelve a preguntar
+        client4 = FakeClient(
+            plan(tool_req("corré otra", "bash", command="echo otra")),
+            "ok4",
+        )
+        gate4 = ScriptedGate(["cancel"])
+        answer = run_turn(self.session, self.registry, gate4, client4, "corré otra", store=self.store)
+        self.assertEqual(len(gate4.seen), 1)
+        self.assertEqual(self.session.turnos[-1].acciones[-1].estado, "rechazado")
+
     def test_execution_log_records_actions(self) -> None:
         client = FakeClient(plan(tool_req("leé a.txt", "read", path="a.txt")), "ok")
-        run_turn(self.session, self.registry, ScriptedGate([True]), client, "Leé a.txt", DEFAULT_PREAPPROVED, store=self.store)
+        run_turn(self.session, self.registry, ScriptedGate([True]), client, "Leé a.txt", store=self.store)
         rows = self.store.executions()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["tool"], "read")
@@ -253,11 +288,11 @@ class YokeLoopTest(unittest.TestCase):
     def test_execution_log_records_rejected_and_error(self) -> None:
         # rechazado
         client = FakeClient(plan(tool_req("leé a.txt", "read", path="a.txt")), "no")
-        run_turn(self.session, self.registry, ScriptedGate([False]), client, "Leé a.txt", DEFAULT_PREAPPROVED, store=self.store)
+        run_turn(self.session, self.registry, ScriptedGate([False]), client, "Leé a.txt", store=self.store)
         # error (archivo inexistente, preaprobado en automatic para no pasar por gate)
         self.session.mode = "automatic"
         client2 = FakeClient(plan(tool_req("leé nope", "read", path="nope.txt")), "falló")
-        run_turn(self.session, self.registry, ScriptedGate([]), client2, "Leé nope", DEFAULT_PREAPPROVED, store=self.store)
+        run_turn(self.session, self.registry, ScriptedGate([]), client2, "Leé nope", store=self.store)
         rows = self.store.executions()
         estados = [r["estado"] for r in rows]  # DESC
         self.assertIn("rechazado", estados)
@@ -300,6 +335,38 @@ class YokeLoopTest(unittest.TestCase):
         self.assertIn("no inventes", HUMANIZER_PROMPT.lower())
         self.assertIn("preferí decir que no sabés", HUMANIZER_PROMPT.lower())
         self.assertNotIn("Sos el Humanizador de Yoke", HUMANIZER_PROMPT)
+
+    def test_bash_risk_change_in_sqlite_governs_approval(self) -> None:
+        # sin excepción dura: si bash pasa a READ, automático no pregunta
+        self.session.mode = "automatic"
+        with self.store._connection() as conn:
+            conn.execute("UPDATE tools SET risk='read' WHERE nombre='bash'")
+        # refrescar registry leyendo store (Registry no cachea)
+        client = FakeClient(
+            plan(tool_req("corré echo", "bash", command="echo hola")),
+            "ok",
+        )
+        gate = ScriptedGate([])
+        run_turn(self.session, self.registry, gate, client, "corré echo", store=self.store)
+        self.assertEqual(len(gate.seen), 0)
+
+    def test_run_prints_run_before_execution_even_preapproved(self) -> None:
+        import io, contextlib
+        self.session.mode = "automatic"
+        client = FakeClient(plan(tool_req("leé a.txt", "read", path="a.txt")), "ok")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            run_turn(self.session, self.registry, ScriptedGate([]), client, "Leé a.txt", store=self.store)
+        out = buf.getvalue()
+        self.assertIn("[RUN] read: a.txt", out)
+        self.assertIn("[OK]", out)
+
+    def test_format_action(self) -> None:
+        from yoke.loop import format_action
+        self.assertEqual(format_action("read", {"path": "README.md"}), "read: README.md")
+        self.assertEqual(format_action("search", {"query": "Yoke", "path": "README.md"}), 'search: "Yoke" en README.md')
+        self.assertEqual(format_action("bash", {"command": "echo hi"}), "bash: echo hi")
+        self.assertEqual(format_action("list", {"path": "."}), "list: .")
 
 
 if __name__ == "__main__":

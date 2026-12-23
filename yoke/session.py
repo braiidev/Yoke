@@ -26,6 +26,7 @@ class Session:
     events: list[Event] = field(default_factory=list)
     messages: list[dict] = field(default_factory=list)  # respaldo legible; el modelo nunca lo ve
     turnos: list[Turno] = field(default_factory=list)
+    allowed_commands: list[str] = field(default_factory=list)  # always: comandos exactos, vida de sesión
 
     @classmethod
     def new(
@@ -56,6 +57,7 @@ class Session:
             "events": [event.to_dict() for event in self.events],
             "messages": self.messages,
             "turnos": [t.to_dict() for t in self.turnos],
+            "allowed_commands": self.allowed_commands,
         }
 
     @classmethod
@@ -69,6 +71,7 @@ class Session:
             events=[Event(**event) for event in data.get("events", [])],
             messages=data.get("messages", []),
             turnos=[Turno.from_dict(t) for t in data.get("turnos", [])],
+            allowed_commands=data.get("allowed_commands", []),
         )
 
     def save(self, path: Path) -> None:

@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, field
 
 from .db import Store
-from .gate import needs_approval
+from .gate import is_preapproved_always, needs_approval, remember_always
 from .models import Accion, Proposal, Risk, Turno
 from .operators import ModelError
 from .registry import Registry
@@ -62,6 +62,44 @@ def _args_summary(manifest) -> str:
         kind = spec.get("type", "any")
         parts.append(f"{name}{suffix}:{kind}")
     return ", ".join(parts) or "sin argumentos"
+
+
+def format_action(name: str, args: dict) -> str:
+    if name == "read":
+        return f"read: {args.get('path', '')}"
+    if name == "write":
+        return f"write: {args.get('path', '')}"
+    if name == "edit":
+        return f"edit: {args.get('path', '')}"
+    if name == "search":
+        query = args.get("query", "")
+        path = args.get("path", ".")
+        return f'search: "{query}" en {path}'
+    if name == "list":
+        return f"list: {args.get('path', '.')}"
+    if name == "bash":
+        return f"bash: {args.get('command', '')}"
+    # fallback genérico
+    parts = " ".join(f"{k}={v!r}" for k, v in args.items())
+    return f"{name}: {parts}".strip()
+
+
+def format_result(accion: Accion) -> str:
+    if accion.estado == "rechazado":
+        return "cancelado"
+    if accion.estado == "error":
+        return accion.error or "error"
+    out = accion.resultado or ""
+    if accion.tool == "search":
+        return out.splitlines()[0] if out else "0 coincidencias"
+    if accion.tool == "bash":
+        # primera línea trae "código: N"
+        return out.splitlines()[0] if out else "(sin salida)"
+    if accion.tool in ("read", "write", "edit", "list"):
+        return out.splitlines()[0] if out else "ok"
+    # fallback
+    line = out.splitlines()[0] if out else "ok"
+    return line[:120]
 
 
 def selector_prompt(registry: Registry) -> str:
@@ -188,7 +226,6 @@ def run_tool(
     gate,
     name: str,
     args: dict,
-    preapproved: set[str] | frozenset[str],
     store: Store | None = None,
 ) -> Accion:
     manifest = registry.get(name)
@@ -200,6 +237,7 @@ def run_tool(
             error=f"Herramienta inexistente: {name}.",
             estado="error",
         )
+        print(f"  [ERROR] {name}: {accion.error}")
         if store is not None:
             store.log_execution(
                 session.id, time.time(), name, args, accion.error or "", "error"
@@ -225,10 +263,15 @@ def run_tool(
         risk=manifest.risk.value,
     )
 
-    if needs_approval(session.mode, preapproved, manifest):
-        approved = gate.confirm(proposal)
-        session.log("approval", tool=name, approved=approved, by="human")
-        if not approved:
+    print()
+    print(f"  [RUN] {format_action(name, args)}")
+
+    if needs_approval(session.mode, manifest) and not is_preapproved_always(
+        session, name, args
+    ):
+        decision = gate.confirm(proposal)
+        session.log("approval", tool=name, approved=decision != "cancel", decision=decision, by="human")
+        if decision == "cancel":
             session.log("rejection", tool=name)
             accion = Accion(
                 tool=name,
@@ -236,6 +279,7 @@ def run_tool(
                 error="Rechazado por el humano.",
                 estado="rechazado",
             )
+            print(f"  [CANCEL] {format_action(name, args)}")
             if store is not None:
                 store.log_execution(
                     session.id,
@@ -246,12 +290,15 @@ def run_tool(
                     "rechazado",
                 )
             return accion
+        if decision == "always":
+            remember_always(session, name, args)
 
     try:
         output = execute(name, args, session.cwd)
     except ToolError as exc:
         session.log("error", tool=name, message=str(exc))
         accion = Accion(tool=name, arguments=args, error=str(exc), estado="error")
+        print(f"  [ERROR] {accion.error}")
         if store is not None:
             store.log_execution(
                 session.id, time.time(), name, args, accion.error or "", "error"
@@ -261,6 +308,7 @@ def run_tool(
     session.log("execution", tool=name, status="ok")
     session.log("result", tool=name, output=output[:2000])
     accion = Accion(tool=name, arguments=args, resultado=output, estado="ok")
+    print(f"  [OK]  {format_result(accion)}")
     if store is not None:
         store.log_execution(session.id, time.time(), name, args, output, "ok")
     return accion
@@ -280,7 +328,6 @@ def run_turn(
     gate,
     client,
     user_text: str,
-    preapproved: set[str] | frozenset[str],
     store: Store | None = None,
 ) -> str:
     session.messages.append({"role": "user", "content": user_text})
@@ -326,7 +373,6 @@ def run_turn(
             gate,
             request.tool or "",
             request.arguments,
-            preapproved,
             store=store,
         )
         turno.acciones.append(accion)

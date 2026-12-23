@@ -59,6 +59,7 @@ class ToolsTest(unittest.TestCase):
 
     def test_search(self) -> None:
         output = execute("search", {"query": "mundo"}, str(self.root))
+        self.assertTrue(output.startswith("1 coincidencia"))
         self.assertIn("a.txt:2", output)
 
     def test_search_in_specific_file(self) -> None:
@@ -69,7 +70,7 @@ class ToolsTest(unittest.TestCase):
         output = execute(
             "search", {"query": "hola", "path": "sub/b.txt"}, str(self.root)
         )
-        self.assertEqual(output, "Sin coincidencias.")
+        self.assertEqual(output, "0 coincidencias")
         with self.assertRaises(ToolError):
             execute("search", {"query": "x", "path": "no_existe.txt"}, str(self.root))
 
