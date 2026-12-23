@@ -1,56 +1,97 @@
 # Yoke
 
-Agent harness de terminal en Python: REPL con operador IA (Yoke: selector +
-humanizador), cinco herramientas fijas, registro declarativo y puerta humana.
+Agent harness de terminal en Python (solo stdlib): REPL con operador IA
+stateless — Yoke construye el contexto, decide la ejecución y la persona
+queda en la puerta humana.
 
-- `DISCOVERY.md` — documento canónico: producto, flujo de Yoke, herramientas, permisos, sesión, arquitectura y método.
-- `TODO.md` — cola de trabajo y decisiones.
+- `DISCOVERY.md` — documento canónico de la Estructura v2: contexto, flujo,
+  herramientas, permisos, persistencia, comandos y decisiones.
+- `TODO.md` — cola de trabajo, semver y estado.
 - `AGENTS.md` — capa de proyecto.
 
 ## Uso
 
 ```bash
 export YOKE_API_KEY=...
-export YOKE_MODEL=...
-export YOKE_BASE_URL=https://api.groq.com/openai/v1  # opcional
-export YOKE_TIMEOUT=60  # opcional, segundos por llamada al modelo
-export YOKE_REASONING_EFFORT=low  # opcional, solo proveedores que lo soportan
+export YOKE_MODEL=...                              # ej. openai/gpt-oss-20b
+export YOKE_BASE_URL=https://api.groq.com/openai/v1  # opcional (default: Groq)
+export YOKE_TIMEOUT=60                             # opcional, segundos
+export YOKE_REASONING_EFFORT=low                   # opcional, ej. gpt-oss-20b
 
 python3 -m yoke
 python3 -m yoke --mode automatic
-python3 -m yoke --once "leé un archivo y buscá una palabra"
+python3 -m yoke --once "leé TODO.md y buscá Yoke"
+python3 -m yoke --session ~/.local/share/yoke/sessions/<id>.json
 ```
 
-Herramientas siempre disponibles: `read`, `write`, `edit`, `bash` y `search`
-(local, sin red). El operador es siempre una IA: sin `YOKE_API_KEY` y
-`YOKE_MODEL` el REPL sale con código 2.
+Si hay `api_key` y `model` guardados en sqlite, no hace falta exportar nada:
+la precedencia al arrancar es `YOKE_* > sqlite > default`. Sin ninguno de los
+dos, el REPL sale con código 2 y pide configurar `/provider` y `/model`.
 
-- **Manual** (default): cada propuesta de herramienta se pausa y se aprueba.
-- **Automático:** corre sin pausa lo preaprobado (`read`, `search`); `write`,
-  `edit` y `bash` pausan salvo preaprobación explícita.
-- El selector separa hasta 3 peticiones concatenadas en orden de escritura y
-  un solo nivel; el humanizador redacta la respuesta final con los resultados
-  reales.
-- Comandos de control: `/discover`, `/tools`, `/mode`, `/session`, `/help`,
-  `/quit`.
-- Para un servidor local compatible OpenAI (por ejemplo `llama-server`):
-  `YOKE_BASE_URL=http://127.0.0.1:8091/v1`, una API key cualquiera y
-  el id del modelo servido; subí `YOKE_TIMEOUT` si el equipo tarda
-  en prefijar el prompt.
+## Cómo decide Yoke
 
-## Proveedores
+- **Modelo stateless:** el Selector recibe un solo mensaje `user` armado por
+  Yoke con el catálogo completo, el Turno anterior completo y la petición
+  (nunca `session.messages` ni prompt de identidad). El Humanizador recibe la
+  petición y los resultados/errores reales, con la regla «no inventes».
+- **Hasta 3 peticiones** por mensaje, en orden de escritura y un solo nivel.
+  Si ninguna herramienta sirve, responde `No se pudo manejar la petición: <text>`.
+- **6 herramientas** en sqlite (`read`, `write`, `edit`, `search`, `list`,
+  `bash`), editables sin tocar código; `search` devuelve `N coincidencias` +
+  detalle. El catálogo y los `tags` se editan en la tabla `tools` de
+  `~/.local/share/yoke/yoke.db`. Agregar una 7ª fila la hace visible, pero su
+  ejecución requiere un handler en `yoke/tools.py`.
+- **Aprobación por `risk`:** en `manual` toda acción pide confirmación; en
+  `automatic` se preaprueban `READ` y `WRITE`, y piden `EXEC` y `NET` (por
+  eso `bash`, `risk=exec`, pide en automático; cambiar su `risk` en sqlite
+  cambia el comportamiento sin excepción en código). Vista en vivo:
+  `[RUN] ...` antes de cada acción, `[OK]`/`[ERROR]`/`[CANCEL]` después, y
+  opciones `[ once ] [ always ] [ cancel ]`.
 
-- **Groq**: `YOKE_BASE_URL=https://api.groq.com/openai/v1` (default);
-  probado con `openai/gpt-oss-20b`. El cliente manda un `User-Agent` propio
-  para evitar el bloqueo `HTTP 403 error code: 1010` de Cloudflare. Con
-  `gpt-oss-20b` conviene `YOKE_REASONING_EFFORT=low`: sin él razona
-  hasta agotar tokens y devuelve salida vacía; Groq acepta `low`, `medium` o
-  `high`.
-- **Gemini**: endpoint compatible OpenAI en
-  `https://generativelanguage.googleapis.com/v1beta/openai`; pendiente de
-  probar con clave.
-- **Local (`llama-server`)**: funciona, pero en este equipo el prefill es
-  demasiado lento (~60 s para el prompt del selector); por eso existe
-  `YOKE_TIMEOUT`.
-- `yoke connect` (guardar proveedor/modelo/clave en configuración) queda como
-  idea en `TODO.md`.
+## Comandos (submenús, sin argumentos)
+
+Todos se escriben solos y abren su submenú con estado + opciones numeradas:
+
+| Comando | Qué hace |
+|---|---|
+| `/help` | Ayuda y regla de aprobación |
+| `/tools` | Catálogo activo (nombre, `risk`, descripción) |
+| `/discover` | Pide texto y busca por nombre, descripción, `tags` y parámetros |
+| `/mode` | Elige `manual` / `automatic` |
+| `/provider` | CRUD de proveedores y selección en caliente (nombre, `base_url`, `api_key`, `effort`) |
+| `/model` | Muestra el modelo actual `*`, lista `GET /models` del provider y permite seleccionarlo o ingresarlo a mano |
+| `/session` | Estado actual + sesiones previas; abrir (restaura `cwd`) o eliminar |
+| `/history` | Turnos de la sesión actual con sus Acciones y estados |
+| `/new` | Crea sesión nueva |
+| `/config` | Configuración efectiva, `api_key` enmascarada y fuente |
+| `/effort` | `none` (apagado) / `low` / `medium` / `high` |
+| `/memory` | Idea, sin datos todavía |
+| `/quit` / `/exit` | Sale guardando la sesión |
+
+Al activar un provider se ancla su `last_model`; si no tiene, se toma el
+primer modelo de `/models`, y si no se puede listar queda sin modelo y avisa.
+
+## Datos y logs
+
+- `~/.local/share/yoke/yoke.db` (o `$XDG_DATA_HOME/yoke/yoke.db`): tablas
+  `config`, `providers`, `tools` y `execution_log` (auditoría de cada Acción:
+  `ok` / `error` / `rechazado`). `api_key` se guarda en texto plano local.
+- `~/.local/share/yoke/sessions/<id>.json`: `turnos`, `events`, `messages` de
+  respaldo y `allowed_commands` de la sesión.
+
+## Proveedores y notas de modelo
+
+- **Groq** (`https://api.groq.com/openai/v1`, default): probado con
+  `openai/gpt-oss-20b` y `YOKE_REASONING_EFFORT=low` (sin effort razona hasta
+  agotar tokens y devuelve salida vacía). El cliente envía `User-Agent` propio
+  para evitar el bloqueo Cloudflare `HTTP 403 error code: 1010`.
+- **Local (`llama-server`)**: `YOKE_BASE_URL=http://127.0.0.1:8091/v1`, una key
+  cualquiera y el id del modelo; subir `YOKE_TIMEOUT` si el prefill es lento.
+- **Otros endpoints OpenAI-compatible**: se gestionan desde `/provider` sin
+  presets fijos (los agregás uno a uno con nombre, URL, key y effort).
+
+## Tests
+
+```bash
+cd ~/Dev/Yoke && python3 -m unittest discover -s tests -b
+```

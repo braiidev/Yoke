@@ -1,239 +1,251 @@
-# Descubrimiento — Yoke (agent harness de terminal)
+# Estructura — Yoke v2 (documento canónico)
 
-Documento canónico de diseño: el resto de los archivos referencia este.
-Estado: rediseño acordado el 2026-12-23. Pendiente VERDE.
-Alcance: qué se construye, con qué límites y en qué orden. Sin código.
+Estado: acordado y construido por capas hasta `v0.7.0` (VERDE 2026-12-23).
+Alcance: qué es Yoke, cómo arma el contexto, cómo decide y ejecuta, dónde vive
+el estado y qué queda pendiente. Todo lo descriptivo acá corresponde al código
+real de `yoke/`; la cola de trabajo está en `TODO.md`.
 
 ## 1. Producto
 
-REPL de terminal en Python. El operador es siempre una IA; la persona queda en
-la puerta humana (HITL) para aprobar o rechazar. **Yoke** es el orquestador
-entre el usuario y el modelo, con dos pasadas sobre el mismo modelo:
+REPL de terminal en Python (stdlib, sin dependencias externas). Yoke es el
+orquestador entre la persona y un modelo compatible OpenAI: el modelo no tiene
+estado ni identidad propia; **Yoke construye el contexto de cada llamada** y
+resuelve todo lo que no es redactar.
 
-1. **Selector:** compara la petición con el system prompt y el catálogo de
-   herramientas registradas, y decide si usar una tool, conversar o declarar
-   que no hay herramienta para esa petición.
-2. **Humanizador:** recibe el resultado real de las tools y redacta la
-   respuesta final, para que el modelo no invente ni mienta.
-
-El modelo se conecta a una API compatible OpenAI (Groq u otra) mediante
-variables de entorno. Sin `YOKE_API_KEY` y `YOKE_MODEL` el
-REPL no arranca: el operador es siempre IA.
-
-Referencia de comportamiento: pi (harness mínimo, herramientas declaradas,
-observabilidad). No es dependencia ni fork. De pi se toman las tools base
-`read`, `write`, `edit`, `bash`; `search` local completa el CRUD básico.
+El operador es siempre IA; la persona queda en la puerta humana (HITL) para
+aprobar o rechazar acciones. Sin `api_key` ni `model` configurados el REPL sale
+con código 2.
 
 ## 2. Principios
 
-- **Mínimo:** cinco herramientas fijas, prompt corto, sin caché, sin estado
-  Python entre turnos.
-- **Registro como fuente de verdad:** lo que no está registrado no existe para
-  Yoke; el selector solo puede elegir manifiestos registrados.
-- **Yoke resuelve, el selector declara:** separar, validar, ejecutar, aprobar y
+- **Modelo stateless:** sin system prompt de identidad o personalidad. Cada
+  llamada lleva solo instrucciones de tarea y datos construidos por Yoke.
+- **El modelo nunca ve `session.messages`:** ese campo del JSON es respaldo
+  legible; el Selector recibe únicamente el Turno inmediato anterior completo.
+- **Yoke resuelve, el modelo declara:** separar, validar, ejecutar, aprobar y
   humanizar lo decide el programa, no el modelo.
-- **Dos pasadas:** el selector no ejecuta ni redacta; el humanizador no elige
-  herramientas ni inventa datos.
-- **Humano en la puerta:** en manual toda propuesta de tool se pausa, se lee y
-  se aprueba en cada ejecución; en automático corre sin pausa solo lo
-  preaprobado.
-- **Trazable:** todo queda en un log de eventos JSON.
+- **Dos pasadas:** el *Selector* elige un plan (`tool` / `chat` / `unsupported`),
+  el *Humanizador* redacta la respuesta final sobre resultados reales.
+- **Registro como fuente de verdad:** el catálogo vive en sqlite; lo que no está
+  registrado no existe para el Selector, que siempre recibe el catálogo completo
+  (sin filtro heurístico).
+- **Riesgo como dato:** la aprobación se gobierna por `risk` del manifiesto en
+  sqlite, sin excepciones duras por nombre de herramienta.
+- **Trazable:** cada Acción se registra en `execution_log` (sqlite), y cada
+  Turno en la sesión JSON.
 
-## 3. Herramientas
+## 3. Contexto del modelo (contrato)
 
-Las cinco están siempre disponibles; no hay filtro por etapa.
-
-| Herramienta | Riesgo | Qué hace |
+| Rol | Mensajes | Contenido |
 |---|---|---|
-| `read` | lectura | Lee un archivo de texto con offset y límite de líneas |
-| `write` | escritura | Crea o sobrescribe un archivo; crea directorios padres |
-| `edit` | escritura | Reemplaza una única aparición exacta de texto |
-| `bash` | ejecución | Corre un comando de shell en el cwd con timeout de 60 s |
-| `search` | lectura | Busca texto en un archivo o directorio; solo scope local, sin red |
+| Selector | 1 mensaje `user` | `{"catalogo": [...manifiestos completos...], "turno_anterior": Turno o null, "peticion": "..."}` + instrucciones de tarea (formato `{"requests":[...]}`, máximo 3, un solo nivel, sin tool-call nativo) |
+| Humanizador | `system` + `user` | `system`: tarea de redacción y la única regla «no inventes: usá solo los resultados reales, preferí decir que no sabés». `user`: `{"peticion": "...", "resultados": [...]}` con las Acciones ejecutadas, su resultado o error real |
 
-Quedan fuera de esta versión `list`, `python`, `fetch`, `git`, `pip` y
-`search` web.
+`turno_anterior` es el Turno inmediato anterior **completo** (petición, todas
+sus Acciones y resultado final), no el historial acumulado. No se envían
+identidad, personalidad ni `session.messages`.
 
-**Manifiesto mínimo:** `{nombre, descripción, esquema de argumentos, riesgo,
-etiquetas, tipo}`.
-
-**Descubridor.** `Registry.discover` busca por nombre, descripción y etiquetas.
-`/discover` lo expone como comando de control; no ejecuta nada. Lo que no está
-registrado responde `Herramienta inexistente`.
-
-## 4. Flujo de Yoke
+## 4. Turno y Acción
 
 ```
-Usuario → Yoke (selector) → plan de hasta 3 peticiones
-                              │
-                              ├─ tool → puerta humana → ejecutor → resultado real
-                              ├─ chat → sin tool
-                              └─ unsupported → sin tool
-                              │
-                              ▼
-                    Yoke (humanizador) → respuesta final
+Session 1──N Turno 1──N Acción
 ```
 
-1. El usuario escribe una petición; Yoke la agrega a la sesión.
-2. Yoke llama al modelo como **selector** con el system prompt, el catálogo de
-   las cinco tools y el historial. El selector responde un JSON con una lista
-   `requests` de 1 a 3 entradas en orden de escritura.
-3. Cada entrada tiene `text` y `kind`:
-   - `tool`: tool registrada y `arguments` según su esquema.
-   - `chat`: conversar sin herramienta.
-   - `unsupported`: ninguna tool registrada puede cumplirla.
-4. Yoke ejecuta las entradas en orden (hilo de ejecución secuencial, como
-   sentencias de un script). Cada tool pasa por la puerta y el ejecutor; las
-   de chat no ejecutan nada; las `unsupported` no ejecutan nada.
-5. Yoke llama al mismo modelo como **humanizador** con la petición original y
-   los resultados reales de cada entrada. El humanizador redacta una sola
-   respuesta, sin inventar; las `unsupported` se responden con
-   `No se pudo manejar la petición: <text>`.
-6. Excepción: si el plan tiene una sola entrada `unsupported`, Yoke responde
-   directo con `No se pudo manejar la petición: <text>` y no llama al
-   humanizador.
-7. Si una tool falla, se rechaza o devuelve error, el resultado vuelve al
-   humanizador tal cual para que lo informe.
+- `Turno`: `peticion`, `acciones`, `resultado`. Se persiste en el JSON de sesión.
+- `Acción`: `tool`, `arguments`, `resultado` / `error`, `estado` (`ok` |
+  `error` | `rechazado`). Cada Acción, incluso rechazada o fallida, escribe una
+  fila en `execution_log`.
+- `Event` sigue como log de eventos de la sesión (`user_message`,
+  `selector_response`, `plan`, `proposal`, `approval`, `rejection`,
+  `execution`, `result`, `error`, `discovery`, `humanizer_message`,
+  `assistant_message`, `mode_change`).
 
-**Ejemplos.**
+## 5. Flujo de un turno
 
-- `dime el clima en mi ciudad` → el selector no encuentra tool de clima →
-  `unsupported` → Yoke responde `No se pudo manejar la petición: dime el clima
-  en mi ciudad`.
-- `hablemos sobre algo` → `chat` → Yoke pasa el mensaje al humanizador con el
-  system prompt adaptado a chat.
-- `leé a.txt y buscá mundo` → dos entradas `tool` en orden → se ejecutan
-  `read` y después `search` → un solo humanizador con ambos resultados.
+```
+Usuario → Yoke → Selector (contexto construido) → plan de 1..3 requests
+                       │
+                       ├─ tool → [RUN] → gate / preaprobado → ejecutor → [OK]/[ERROR]/[CANCEL]
+                       ├─ chat → sin herramienta
+                       └─ unsupported → sin herramienta
+                       │
+                       ▼
+             Humanizador (con resultados reales) → respuesta final
+```
 
-**Límite de concatenación:** máximo 3 peticiones por mensaje y un solo nivel
-(sin anidar ni dividir una entrada en otras). Si el plan trae más de 3, Yoke
-rechaza el plan sin ejecutar nada. Ampliar el límite o los niveles queda para
-después.
+1. Cada `request` tiene `text`, `kind` y, si `kind == "tool"`, `tool` y
+   `arguments`. Se ejecutan **en orden de escritura**, un solo nivel, sin anidar.
+2. Máximo 3 peticiones; si el plan trae más, `YokeError("Máximo 3...")` sin
+   ejecutar nada ni guardar Turno.
+3. Atajo conservado: si el plan tiene **una sola** entrada `unsupported`, Yoke
+   responde directo `No se pudo manejar la petición: <text>` sin llamar al
+   Humanizador. Igual si el Selector pide una herramienta inexistente.
+4. Rechazo, error y salida vuelven al Humanizador tal cual, para que informe sin
+   inventar.
 
-## 5. Permisos y política
+## 6. Catálogo de herramientas
 
-- **Manual:** cada propuesta de tool de la IA se pausa; se muestra acción,
-  argumentos, cwd, timeout, explicación y riesgo; se aprueba o rechaza en cada
-  ejecución. Nada corre sin pausa.
-- **Automático:** corre sin pausa solo lo preaprobado. Por defecto están
-  preaprobadas las de solo lectura: `read` y `search`. `write`, `edit` y
-  `bash` pausan igual que en manual salvo preaprobación explícita.
-- La preaprobación configurable por herramienta, tarea o sesión queda como
-  pendiente; hoy es el conjunto fijo `{read, search}` y se puede cambiar el
-  modo en caliente con `/mode` sin perder la sesión.
-- **Rechazo:** no se ejecuta nada y el rechazo vuelve al humanizador como
-  resultado (`Rechazado por el humano.`).
-- La persona no opera herramientas por comando directo: solo escribe peticiones
-  en lenguaje natural y usa comandos de control (`/help`, `/tools`,
-  `/discover`, `/mode`, `/session`, `/quit`).
-- El riesgo es dato del manifiesto; el modo es política de aprobación.
-- El registro no es frontera de seguridad; la puerta humana sí.
+Bootstrap de 6 tools en sqlite (`tools`), editables ahí mismo:
 
-## 6. Sesión
+| Herramienta | `risk` | Qué hace |
+|---|---|---|
+| `read` | `read` | Lee archivo con `offset` y `limit` |
+| `write` | `write` | Crea/sobrescribe archivo, crea padres |
+| `edit` | `write` | Reemplaza una única aparición exacta |
+| `search` | `read` | Búsqueda léxica local; devuelve `N coincidencias` + detalle (tope 100) |
+| `list` | `read` | Lista entradas de un directorio |
+| `bash` | `exec` | Ejecuta comando de shell en `cwd`, timeout 60 s |
 
-Archivo JSON con log de eventos y mensajes. Eventos: `user_message`,
-`selector_response`, `plan`, `proposal`, `approval`, `rejection`, `execution`,
-`result`, `error`, `discovery`, `humanizer_message`, `assistant_message`,
-`mode_change`. Sirve para auditar, reanudar y exportar. Sin claves de API. Sin
-caché de ayuda.
+`ToolManifest`: `nombre`, `descripcion`, `risk` (`read|write|exec|net`),
+`parameters` (JSON Schema), `tags` (JSON). `Registry` **no cachea**: un cambio
+en sqlite aparece de inmediato en `/tools`, `/discover`, en el catálogo del
+Selector y en la política de aprobación.
 
-Las sesiones viven en `~/.local/share/yoke/sessions/` o bajo
-`XDG_DATA_HOME` si está definido.
+Límite conocido: agregar una fila a `tools` la hace visible y seleccionable,
+pero `yoke/tools.py:execute` solo despacha las 6 implementadas; una 7ª devuelve
+`ToolError("Herramienta no implementada: <nombre>")` registrado como `error`.
 
-## 7. Arquitectura y contratos
+`/discover` hace búsqueda léxica con puntaje sobre nombre, descripción, `tags` y
+`parameters`; `/tools` lista todo sin filtro. Ninguno ejecuta nada.
 
-Arquitectura hexagonal con microkernel de herramientas:
+## 7. Puerta humana y vista en vivo
 
-- **Núcleo:** Yoke (`loop.py`), registro (`registry.py`), puerta (`gate.py`),
-  sesión (`session.py`).
-- **Adaptadores:** terminal (`cli.py`), modelo (`operators.py`), tools
-  (`tools.py`), almacenamiento JSON.
-- **Contratos ejecutables:**
-  1. `ToolManifest`: nombre, descripción, esquema de argumentos, riesgo,
-     etiquetas, tipo.
-  2. `Event`: tipo, turno, timestamp y payload; el log es la sesión.
-  3. `Proposal/Approval`: herramienta, argumentos, cwd, timeout, explicación,
-     riesgo, decisión y quién decide.
-  4. `Policy`: modo (`manual`/`automatic`), preaprobados por defecto
-     (`read`, `search`) y overrides por tarea o sesión (pendiente).
+`needs_approval(mode, manifest)` decide solo por `mode` + `risk`:
 
-La resolución la hace el programa; el selector solo declara el plan y el
-humanizador solo redacta sobre resultados reales.
+- `manual`: toda propuesta pide confirmación.
+- `automatic`: preaprueba `READ` y `WRITE`; pide `EXEC` y `NET`. `bash` pide
+  porque su `risk` es `exec`; si se cambia su `risk` en sqlite pasa a automático
+  **sin tocar código** (riesgo aceptado).
 
-## 8. ERD
+La confirmación ofrece `[ once ] [ always ] [ cancel ]` (por texto; vacío/EOF =
+`cancel`). `always` guarda la identidad exacta de la acción (`tool` + argumentos
+canónicos; comando exacto para `bash`) en `session.allowed_commands`, con vida
+de sesión. `once` y `cancel` no guardan nada.
+
+Antes de cada Acción se imprime `[RUN] <acción legible>` (incluso preaprobada),
+y después `[OK] <resumen>` / `[ERROR] <error>` / `[CANCEL] <acción>`.
+`yoke/tools.py` no imprime: la vista vive en `loop.py`.
+
+## 8. Persistencia
+
+- **sqlite** (`~/.local/share/yoke/yoke.db`, o `$XDG_DATA_HOME/yoke/yoke.db`),
+  4 tablas: `config` (1 fila: `base_url`, `api_key`, `model`,
+  `reasoning_effort`, `provider`), `providers` (`name`, `base_url`, `api_key`,
+  `reasoning_effort`, `last_model`), `tools` y `execution_log` (append-only).
+  La DB es recreable desde 0 sin datos críticos; `Store` migra columnas nuevas
+  sin borrar datos.
+- **Sesiones JSON** (`~/.local/share/yoke/sessions/<id>.json`): `id`, `cwd`,
+  `mode`, `model`, `turn`, `events`, `messages` (respaldo), `turnos`,
+  `allowed_commands`.
 
 ```mermaid
 erDiagram
-    SESSION ||--o{ EVENT : registra
-    SESSION ||--|| POLICY : aplica
-    SESSION }o--|| MODEL_ADAPTER : usa
-    EVENT ||--o| PROPOSAL : genera
-    EVENT ||--o| EXECUTION : dispara
-    PROPOSAL }o--|| TOOL_MANIFEST : declara
-    PROPOSAL }o--|| POLICY : evalua
-    EXECUTION }o--|| TOOL_MANIFEST : ejecuta
+    CONFIG ||--o| PROVIDER : activo
+    CONFIG ||--o{ EXECUTION_LOG : audita
+    SESSION ||--o{ TURNO : contiene
+    TURNO ||--o{ ACCION : registra
+    TOOL ||--o{ EXECUTION_LOG : ejecuta
 
+    CONFIG {
+        int id PK
+        string base_url
+        string api_key
+        string model
+        string reasoning_effort
+        string provider FK
+    }
+    PROVIDER {
+        string name PK
+        string base_url
+        string api_key
+        string reasoning_effort
+        string last_model
+    }
+    TOOL {
+        string nombre PK
+        string descripcion
+        string risk
+        json parameters
+        json tags
+    }
+    EXECUTION_LOG {
+        int id PK
+        string session_id
+        real timestamp
+        string tool FK
+        json arguments
+        string resultado_o_error
+        string estado
+    }
     SESSION {
-        string id
+        string id PK
         string cwd
         string mode
         string model
         int turn
     }
-    EVENT {
-        string id
-        string type
-        int turn
-        datetime ts
-    }
-    TOOL_MANIFEST {
-        string name
-        string description
-        string risk
-        json parameters
-    }
-    PROPOSAL {
-        string tool
-        json arguments
-        string explanation
-    }
-    EXECUTION {
-        string status
-        string output
-    }
-    POLICY {
-        string default_mode
-        string preapproved
-    }
 ```
 
-## 9. Decisiones y pendientes
+**Precedencia al arrancar:** `YOKE_*` > `config` sqlite > default
+(`DEFAULT_BASE_URL = https://api.groq.com/openai/v1`). Variables:
+`YOKE_API_KEY`, `YOKE_MODEL`, `YOKE_BASE_URL`, `YOKE_REASONING_EFFORT`,
+`YOKE_TIMEOUT`. Los cambios hechos en submenú aplican en caliente a la sesión y
+persisten en sqlite; `YOKE_*` vuelve a pisar en el próximo arranque.
 
-- `search` web, `fetch`, `git`, `pip` y `python` separado: fuera de esta
-  versión; la búsqueda es local y `bash` cubre ejecución.
-- Preaprobación configurable por herramienta, tarea o sesión: pendiente.
-- Ampliar concatenación más allá de 3 peticiones o a más niveles: pendiente.
-- Dónde viven configuración y logs: por definir; sesiones ya definidas en §6.
-- Conexión (`yoke connect`): idea futura para persistir proveedor, modelo y
-  clave; hoy se usan `YOKE_API_KEY`, `YOKE_MODEL`,
-  `YOKE_BASE_URL`, `YOKE_TIMEOUT` (segundos por llamada,
-  default 60) y `YOKE_REASONING_EFFORT` (opcional; si está definida se
-  envía en el payload, por ejemplo `low` para `gpt-oss-20b` en Groq). Groq
-  (`https://api.groq.com/openai/v1`) probado con `openai/gpt-oss-20b`; Gemini
-  expone endpoint compatible OpenAI, pendiente de probar con clave.
+## 9. Comandos de control (submenús, sin argumentos)
 
-## 10. Método y nombres
+Ningún comando recibe args: si se pasan, avisa y abre el submenú igual. Toda
+selección/edición confirmada cambia en caliente y persiste en DB cuando
+corresponde. Vista 2.5v: texto plano con `[ 1 ] ... [ volver ]`, sin
+dependencias; v3 será **puro estilismo** sobre la misma lógica/estado.
 
-**Método:** contract-first + ATDD/SBE; EDD para lo que depende del modelo.
-Cada contrato tiene tests ejecutables; el flujo se prueba con un cliente de
-modelo falso (selector y humanizador guionados) y la puerta con `ScriptedGate`.
+| Comando | Submenú / efecto |
+|---|---|
+| `/help` | Lista de comandos y regla de aprobación |
+| `/tools` | Catálogo activo (`nombre [risk]: descripción`) |
+| `/discover` | Pide texto y muestra coincidencias; registra evento `discovery` |
+| `/mode` | `manual` / `automatic` en caliente, persiste en sesión |
+| `/provider` | Muestra actual `*`, lista y CRUD: seleccionar / agregar / editar / eliminar. `api_key` enmascarada (`****` + últimos 4). No se elimina el activo. Activar = hot-swap de url/key/effort + persistencia |
+| `/model` | Muestra `current *` y lista `GET {base_url}/models` del provider activo; seleccionar o ingresar manual si `/models` falla. Guarda `model` en config y `last_model` del provider |
+| `/session` | Estado actual + sesiones previas; abrir (guarda actual y restaura `cwd` y turnos de la elegida) o eliminar |
+| `/history` | Turnos de la sesión actual con Acciones y estado (`ok/error/rechazado`) |
+| `/new` | Guarda actual y crea sesión limpia |
+| `/config` | Solo lectura: config efectiva, key enmascarada y fuente |
+| `/effort` | `none` (apagado) / `low` / `medium` / `high`; hot-swap + persiste en config y provider |
+| `/memory` | Placeholder: «idea, sin datos» (Yoke no aprende nada) |
+| `/quit` `/exit` | Sale guardando la sesión |
 
-**Nombres:** Yoke es el orquestador; selector y humanizador son los dos roles
+Fallback al activar provider: `last_model` del provider → primer modelo de
+`/models` → sin modelo con aviso.
+
+## 10. Decisiones, riesgos aceptados y pendientes
+
+- Aceptado: `api_key` en texto plano en la DB local; `bash` puede volverse
+  automático si se edita su `risk` en sqlite; la DB puede recrearse desde 0.
+- `/connect` eliminado: `/provider` + `/model` + `/effort` cubren la conexión.
+- `/memory` queda como idea hasta definir qué aprende Yoke, quién lo escribe y
+  cómo se inyecta sin romper el stateless del Selector.
+- Correcciones mínimas detectadas en sesión real y cola para `v0.9.0`
+  (`TODO.md`): `bash` con código de salida no cero marcado `ok`, `volver` suelto
+  enviado al Selector, escapes ANSI en salida de `bash`, `session.turn` vs
+  cantidad de turnos, `api_key` duplicada en `config`/`providers`, y
+  confirmación seleccionable por teclado (estilismo v3).
+- Evaluación de `discover`/selector, validación de argumentos y planes degradados
+  siguen en la cola (`v0.10.0`–`v0.12.0`).
+
+## 11. Método y nombres
+
+**Método:** contract-first + ATDD/SBE; el flujo se prueba con un cliente falso
+(selector y humanizador guionados), `ScriptedGate` para la puerta, `ScriptedIO`
+para los submenús y sqlite/sesiones en `TemporaryDirectory`. Sin red ni modelo
+real en la suite.
+
+**Nombres:** Yoke es el orquestador; *Selector* y *Humanizador* son los dos roles
 del modelo. "REPL" es la interfaz; "harness" es el sistema que envuelve al
 modelo y controla el loop.
 
-## 11. Fuera de alcance
+## 12. Fuera de alcance
 
-Subagentes, MCP, bash en segundo plano, plan mode, herramienta de to-dos,
-caché de ayuda, estado Python entre turnos, multiusuario, administración web,
-`git push` sin aprobación humana y operador persona.
+Subagentes, MCP, bash en segundo plano, plan mode, caché de ayuda, estado
+Python entre turnos, multiusuario, administración web, `git push` sin permiso
+explícito y operador persona.

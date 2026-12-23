@@ -1,7 +1,7 @@
 [project]
 name = "yoke"
-version = "0.1.0"
-description = "Agent harness de terminal con operador IA (Yoke) y puerta humana"
+version = "0.7.0"
+description = "Agent harness de terminal con operador IA stateless (Yoke) y puerta humana"
 requires-python = ">=3.11"
 
 [project.scripts]
