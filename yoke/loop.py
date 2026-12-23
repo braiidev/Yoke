@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 
+from .db import Store
 from .gate import needs_approval
-from .models import Proposal, Risk
+from .models import Accion, Proposal, Risk, Turno
 from .operators import ModelError
 from .registry import Registry
 from .session import Session
@@ -14,12 +16,12 @@ MAX_REQUESTS = 3
 UNSUPPORTED_PREFIX = "No se pudo manejar la petición: "
 
 HUMANIZER_PROMPT = (
-    "Sos el Humanizador de Yoke. Recibís la petición original del usuario y "
-    "las peticiones separadas con su resultado real.\n"
+    "Tarea: redactar la respuesta final para el usuario.\n"
+    "Recibís la petición original y las acciones ejecutadas con su resultado real.\n"
     "Reglas:\n"
     "- Redactá una sola respuesta final en español, clara y breve.\n"
-    "- No inventes: usá solo los resultados reales; si hay rechazo, error o "
-    "salida vacía, decilo tal cual.\n"
+    "- No inventes: usá solo los resultados reales. Preferí decir que no sabés "
+    "antes que inventar; si hay rechazo, error o salida vacía, decilo tal cual.\n"
     '- Para entradas kind "chat", respondé la conversación normalmente sin '
     "herramientas.\n"
     f'- Para entradas kind "unsupported", respondé exactamente '
@@ -64,9 +66,8 @@ def _args_summary(manifest) -> str:
 
 def selector_prompt(registry: Registry) -> str:
     lines = [
-        "Sos el selector de Yoke, el orquestador de este REPL.",
-        "Recibís la conversación y el último mensaje del usuario. Decidí cómo "
-        "atender cada petición usando solo las herramientas registradas.",
+        "Tarea: decidir cómo atender la petición del usuario usando solo las "
+        "herramientas registradas.",
         "",
         "Herramientas registradas (argumento?: opcional):",
     ]
@@ -89,13 +90,35 @@ def selector_prompt(registry: Registry) -> str:
             '- kind "chat": corresponde conversar sin herramienta.',
             '- kind "unsupported": ninguna herramienta registrada puede '
             "cumplir la petición.",
-            "- No inventes herramientas ni datos.",
             "- NO uses el formato de llamada a función nativa (nunca "
             '{"name":..., "arguments":...} suelto). Tu única salida válida '
             'es el objeto {"requests":[...]} descrito arriba, como texto plano.',
         ]
     )
     return "\n".join(lines)
+
+
+def _turno_context(turno: Turno) -> dict:
+    return {
+        "peticion": turno.peticion,
+        "acciones": [a.to_dict() for a in turno.acciones],
+        "resultado": turno.resultado,
+    }
+
+
+def selector_user_message(
+    registry: Registry, previous: Turno | None, user_text: str
+) -> str:
+    payload = {
+        "catalogo": [m.name for m in registry.active()],
+        "turno_anterior": _turno_context(previous) if previous else None,
+        "peticion": user_text,
+    }
+    return (
+        selector_prompt(registry)
+        + "\n\nContexto (JSON):\n"
+        + json.dumps(payload, ensure_ascii=False)
+    )
 
 
 def parse_plan(content: str | None) -> list[Request]:
@@ -166,11 +189,22 @@ def run_tool(
     name: str,
     args: dict,
     preapproved: set[str] | frozenset[str],
-) -> str:
+    store: Store | None = None,
+) -> Accion:
     manifest = registry.get(name)
     if manifest is None:
         session.log("discovery", query=name, found=False)
-        return f"Herramienta inexistente: {name}."
+        accion = Accion(
+            tool=name,
+            arguments=args,
+            error=f"Herramienta inexistente: {name}.",
+            estado="error",
+        )
+        if store is not None:
+            store.log_execution(
+                session.id, time.time(), name, args, accion.error or "", "error"
+            )
+        return accion
 
     timeout = 60 if manifest.risk in (Risk.EXEC, Risk.NET) else None
     proposal = Proposal(
@@ -196,17 +230,40 @@ def run_tool(
         session.log("approval", tool=name, approved=approved, by="human")
         if not approved:
             session.log("rejection", tool=name)
-            return "Rechazado por el humano."
+            accion = Accion(
+                tool=name,
+                arguments=args,
+                error="Rechazado por el humano.",
+                estado="rechazado",
+            )
+            if store is not None:
+                store.log_execution(
+                    session.id,
+                    time.time(),
+                    name,
+                    args,
+                    accion.error or "",
+                    "rechazado",
+                )
+            return accion
 
     try:
         output = execute(name, args, session.cwd)
     except ToolError as exc:
         session.log("error", tool=name, message=str(exc))
-        return f"Error: {exc}"
+        accion = Accion(tool=name, arguments=args, error=str(exc), estado="error")
+        if store is not None:
+            store.log_execution(
+                session.id, time.time(), name, args, accion.error or "", "error"
+            )
+        return accion
 
     session.log("execution", tool=name, status="ok")
     session.log("result", tool=name, output=output[:2000])
-    return output
+    accion = Accion(tool=name, arguments=args, resultado=output, estado="ok")
+    if store is not None:
+        store.log_execution(session.id, time.time(), name, args, output, "ok")
+    return accion
 
 
 def _model_call(session: Session, client, messages: list[dict]) -> str:
@@ -224,13 +281,17 @@ def run_turn(
     client,
     user_text: str,
     preapproved: set[str] | frozenset[str],
+    store: Store | None = None,
 ) -> str:
     session.messages.append({"role": "user", "content": user_text})
     session.log("user_message", text=user_text)
 
+    previous = session.turnos[-1] if session.turnos else None
     selector_messages = [
-        {"role": "system", "content": selector_prompt(registry)},
-        *session.messages,
+        {
+            "role": "user",
+            "content": selector_user_message(registry, previous, user_text),
+        }
     ]
     raw = _model_call(session, client, selector_messages)
     session.log("selector_response", content=raw[:2000])
@@ -243,6 +304,7 @@ def run_turn(
         "plan", requests=[request.to_dict() for request in requests]
     )
 
+    turno = Turno(peticion=user_text)
     outcomes: list[dict] = []
     for request in requests:
         if request.kind != "tool":
@@ -258,27 +320,33 @@ def run_turn(
                 }
             )
             continue
-        output = run_tool(
+        accion = run_tool(
             session,
             registry,
             gate,
             request.tool or "",
             request.arguments,
             preapproved,
+            store=store,
         )
-        outcomes.append(
-            {
-                "request": request.text,
-                "kind": "tool",
-                "tool": request.tool,
-                "result": output,
-            }
-        )
+        turno.acciones.append(accion)
+        outcome = {
+            "request": request.text,
+            "kind": "tool",
+            "tool": request.tool,
+            "arguments": request.arguments,
+            "estado": accion.estado,
+        }
+        if accion.estado == "ok":
+            outcome["resultado"] = accion.resultado
+        else:
+            outcome["error"] = accion.error
+        outcomes.append(outcome)
 
     if len(outcomes) == 1 and outcomes[0]["kind"] == "unsupported":
         final = f"{UNSUPPORTED_PREFIX}{outcomes[0]['request']}"
     else:
-        payload = {"original": user_text, "outcomes": outcomes}
+        payload = {"peticion": user_text, "resultados": outcomes}
         humanizer_messages = [
             {"role": "system", "content": HUMANIZER_PROMPT},
             {
@@ -290,6 +358,8 @@ def run_turn(
         final = final or "(sin respuesta)"
         session.log("humanizer_message", content=final)
 
+    turno.resultado = final
+    session.turnos.append(turno)
     session.messages.append({"role": "assistant", "content": final})
     session.log("assistant_message", content=final)
     return final

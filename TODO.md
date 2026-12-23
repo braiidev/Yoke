@@ -18,7 +18,7 @@ v0.1.0 - rechazado - Yoke: selector + humanizador, 5 tools fijas y concatenació
 v0.2.0 - rechazado - Etapa 2: escritura - Reemplazada por el rediseño Yoke en `v0.1.0`.
 v0.3.0 - rechazado - Etapa 3: ejecución - Reemplazada por el rediseño Yoke en `v0.1.0`.
 v0.4.0 - cerrado - sqlite: 3 tablas, catálogo de 6 tools y precedencia de config - `config`, `tools`, `execution_log`; bootstrap de 6 tools en sqlite con `tags`; `list` implementada; env > sqlite > default; VERDE 2026-12-23; tag `v0.4.0`.
-v0.5.0 - pendiente - Turno/Acción y reemplazo de raíz en `loop.py` - Selector stateless con catálogo completo + Turno anterior completo + petición; sin `session.messages` ni identidad; respaldo en `session.messages` y log global de ejecuciones; atajo `unsupported` conservado.
+v0.5.0 - cerrado - Turno/Acción y reemplazo de raíz en `loop.py` - Selector stateless con catálogo completo + Turno anterior completo + petición; sin `session.messages` ni identidad; respaldo en `session.messages` y log global de ejecuciones; atajo `unsupported` conservado; VERDE 2026-12-23; tag `v0.5.0`.
 v0.6.0 - pendiente - Gate por `risk`, vista en vivo y salida de `search` - `[RUN]` legible antes de ejecutar, `[OK]` con conteo de coincidencias, `[ once ] [ always ] [ cancel ]` y `always` por comando exacto en memoria de la sesión; sin excepción dura para `bash`.
 v0.7.0 - pendiente - `/history`, `/connect` y `/model` - Historial de Turnos de la sesión actual; editor interactivo y cambio de modelo en caliente con persistencia en sqlite.
 v0.8.0 - pendiente - Documentación Estructura v2 - Reemplazo de `DISCOVERY.md`, actualización de `README.md`, `AGENTS.md` y cierre de la cola.

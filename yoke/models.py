@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 
@@ -47,3 +47,56 @@ class Event:
             "ts": self.ts,
             "payload": self.payload,
         }
+
+
+@dataclass
+class Accion:
+    tool: str
+    arguments: dict
+    resultado: str | None = None
+    error: str | None = None
+    estado: str = "ok"  # ok | error | rechazado
+
+    def to_dict(self) -> dict:
+        data = {
+            "tool": self.tool,
+            "arguments": self.arguments,
+            "estado": self.estado,
+        }
+        if self.resultado is not None:
+            data["resultado"] = self.resultado
+        if self.error is not None:
+            data["error"] = self.error
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Accion":
+        return cls(
+            tool=data["tool"],
+            arguments=data.get("arguments") or {},
+            resultado=data.get("resultado"),
+            error=data.get("error"),
+            estado=data.get("estado", "ok"),
+        )
+
+
+@dataclass
+class Turno:
+    peticion: str
+    acciones: list[Accion] = field(default_factory=list)
+    resultado: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "peticion": self.peticion,
+            "acciones": [a.to_dict() for a in self.acciones],
+            "resultado": self.resultado,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Turno":
+        return cls(
+            peticion=data.get("peticion", ""),
+            acciones=[Accion.from_dict(a) for a in data.get("acciones", [])],
+            resultado=data.get("resultado", ""),
+        )

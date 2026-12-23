@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .models import Event
+from .models import Event, Turno
 
 
 def default_session_dir() -> Path:
@@ -24,7 +24,8 @@ class Session:
     model: str | None = None
     turn: int = 0
     events: list[Event] = field(default_factory=list)
-    messages: list[dict] = field(default_factory=list)
+    messages: list[dict] = field(default_factory=list)  # respaldo legible; el modelo nunca lo ve
+    turnos: list[Turno] = field(default_factory=list)
 
     @classmethod
     def new(
@@ -54,6 +55,7 @@ class Session:
             "turn": self.turn,
             "events": [event.to_dict() for event in self.events],
             "messages": self.messages,
+            "turnos": [t.to_dict() for t in self.turnos],
         }
 
     @classmethod
@@ -66,6 +68,7 @@ class Session:
             turn=data.get("turn", 0),
             events=[Event(**event) for event in data.get("events", [])],
             messages=data.get("messages", []),
+            turnos=[Turno.from_dict(t) for t in data.get("turnos", [])],
         )
 
     def save(self, path: Path) -> None:

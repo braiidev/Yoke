@@ -117,6 +117,7 @@ def _process_line(
     client: OpenAIClient,
     session_path: Path,
     line: str,
+    store: Store | None = None,
 ) -> str:
     stripped = line.strip()
     if not stripped:
@@ -139,6 +140,7 @@ def _process_line(
             client,
             stripped,
             DEFAULT_PREAPPROVED,
+            store=store,
         )
     except YokeError as exc:
         print(f"Error: {exc}")
@@ -181,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.once is not None:
         _process_line(
-            session, registry, gate, client, session_path, args.once
+            session, registry, gate, client, session_path, args.once, store=store
         )
         session.turn += 1
         session.save(session_path)
@@ -197,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         if not line.strip():
             continue
         result = _process_line(
-            session, registry, gate, client, session_path, line
+            session, registry, gate, client, session_path, line, store=store
         )
         if result == "quit":
             break

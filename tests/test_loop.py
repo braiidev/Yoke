@@ -11,6 +11,7 @@ from yoke.loop import (
     run_tool,
     run_turn,
     selector_prompt,
+    selector_user_message,
 )
 from yoke.registry import Registry
 from yoke.session import Session
@@ -42,7 +43,8 @@ class YokeLoopTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         (self.root / "a.txt").write_text("hola\nmundo\n", encoding="utf-8")
         self.session = Session.new(str(self.root), mode="manual")
-        self.registry = Registry(Store(self.root / "yoke.db"))
+        self.store = Store(self.root / "yoke.db")
+        self.registry = Registry(self.store)
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -60,21 +62,69 @@ class YokeLoopTest(unittest.TestCase):
             client,
             "Leé a.txt",
             DEFAULT_PREAPPROVED,
+            store=self.store,
         )
         self.assertEqual(answer, "El archivo dice hola y mundo.")
         self.assertEqual(len(gate.seen), 1)
         self.assertEqual(gate.seen[0].tool, "read")
         self.assertEqual(len(client.calls), 2)
-        self.assertIn("selector", client.calls[0][0]["content"].lower())
-        self.assertIn("humanizador", client.calls[1][0]["content"].lower())
+        # Selector: stateless, un solo mensaje user, sin identidad
+        self.assertEqual(len(client.calls[0]), 1)
+        self.assertEqual(client.calls[0][0]["role"], "user")
+        selector_msg = client.calls[0][0]["content"]
+        self.assertNotIn("Sos el selector", selector_msg)
+        self.assertIn("Herramientas registradas", selector_msg)
+        self.assertIn('"peticion": "Leé a.txt"', selector_msg)
+        # Humanizador: system + user, regla no inventes solo acá
+        self.assertIn("no inventes", client.calls[1][0]["content"].lower())
+        self.assertIn("preferí decir que no sabés", client.calls[1][0]["content"].lower())
         payload = json.loads(client.calls[1][1]["content"])
-        self.assertEqual(payload["outcomes"][0]["kind"], "tool")
-        self.assertIn("hola", payload["outcomes"][0]["result"])
+        self.assertEqual(payload["peticion"], "Leé a.txt")
+        self.assertEqual(payload["resultados"][0]["kind"], "tool")
+        self.assertIn("hola", payload["resultados"][0]["resultado"])
         self.assertTrue(any(e.type == "execution" for e in self.session.events))
-        self.assertEqual(
-            self.session.messages[-1]["content"],
-            "El archivo dice hola y mundo.",
+        self.assertEqual(self.session.messages[-1]["content"], "El archivo dice hola y mundo.")
+        # Turno guardado
+        self.assertEqual(len(self.session.turnos), 1)
+        turno = self.session.turnos[0]
+        self.assertEqual(turno.peticion, "Leé a.txt")
+        self.assertEqual(len(turno.acciones), 1)
+        self.assertEqual(turno.acciones[0].tool, "read")
+        self.assertEqual(turno.acciones[0].estado, "ok")
+        self.assertIn("hola", turno.acciones[0].resultado or "")
+
+    def test_selector_is_stateless_no_session_messages(self) -> None:
+        # simula historial previo que NO debe llegar al selector
+        self.session.messages.append({"role": "user", "content": "secreto viejo"})
+        self.session.messages.append({"role": "assistant", "content": "respuesta vieja"})
+        client = FakeClient(
+            plan({"text": "hola", "kind": "chat"}),
+            "Hola.",
         )
+        gate = ScriptedGate([])
+        run_turn(self.session, self.registry, gate, client, "hola", DEFAULT_PREAPPROVED, store=self.store)
+        selector_msg = client.calls[0][0]["content"]
+        self.assertNotIn("secreto viejo", selector_msg)
+        self.assertNotIn("respuesta vieja", selector_msg)
+        # pero sí queda en respaldo
+        self.assertTrue(any(m["content"] == "secreto viejo" for m in self.session.messages))
+
+    def test_selector_receives_previous_turn_only(self) -> None:
+        # turno 1
+        client1 = FakeClient(plan({"text": "primero", "kind": "chat"}), "r1")
+        run_turn(self.session, self.registry, ScriptedGate([]), client1, "primero", DEFAULT_PREAPPROVED, store=self.store)
+        # turno 2
+        client2 = FakeClient(plan({"text": "segundo", "kind": "chat"}), "r2")
+        run_turn(self.session, self.registry, ScriptedGate([]), client2, "segundo", DEFAULT_PREAPPROVED, store=self.store)
+        # turno 3: debe ver turno 2 completo, no turno 1 ni session.messages
+        client3 = FakeClient(plan({"text": "tercero", "kind": "chat"}), "r3")
+        run_turn(self.session, self.registry, ScriptedGate([]), client3, "tercero", DEFAULT_PREAPPROVED, store=self.store)
+        selector_msg = client3.calls[0][0]["content"]
+        self.assertIn('"peticion": "segundo"', selector_msg)
+        self.assertIn('"resultado": "r2"', selector_msg)
+        self.assertNotIn('"peticion": "primero"', selector_msg)
+        # no arrastra historial completo
+        self.assertEqual(len(client3.calls[0]), 1)
 
     def test_rejection_is_returned_to_humanizer(self) -> None:
         client = FakeClient(
@@ -83,18 +133,16 @@ class YokeLoopTest(unittest.TestCase):
         )
         gate = ScriptedGate([False])
         answer = run_turn(
-            self.session,
-            self.registry,
-            gate,
-            client,
-            "Leé a.txt",
-            DEFAULT_PREAPPROVED,
+            self.session, self.registry, gate, client, "Leé a.txt", DEFAULT_PREAPPROVED, store=self.store
         )
         self.assertIn("rechazado", answer.lower())
         payload = json.loads(client.calls[1][1]["content"])
-        self.assertIn("Rechazado", payload["outcomes"][0]["result"])
+        self.assertEqual(payload["resultados"][0]["estado"], "rechazado")
+        self.assertIn("Rechazado", payload["resultados"][0]["error"])
         self.assertTrue(any(e.type == "rejection" for e in self.session.events))
         self.assertFalse(any(e.type == "execution" for e in self.session.events))
+        turno = self.session.turnos[0]
+        self.assertEqual(turno.acciones[0].estado, "rechazado")
 
     def test_chat_goes_to_humanizer_without_tools(self) -> None:
         client = FakeClient(
@@ -103,19 +151,15 @@ class YokeLoopTest(unittest.TestCase):
         )
         gate = ScriptedGate([])
         answer = run_turn(
-            self.session,
-            self.registry,
-            gate,
-            client,
-            "hablemos de algo",
-            DEFAULT_PREAPPROVED,
+            self.session, self.registry, gate, client, "hablemos de algo", DEFAULT_PREAPPROVED, store=self.store
         )
         self.assertEqual(answer, "Claro, hablemos.")
         self.assertEqual(len(gate.seen), 0)
         self.assertEqual(len(client.calls), 2)
         payload = json.loads(client.calls[1][1]["content"])
-        self.assertEqual(payload["outcomes"][0]["kind"], "chat")
+        self.assertEqual(payload["resultados"][0]["kind"], "chat")
         self.assertFalse(any(e.type == "execution" for e in self.session.events))
+        self.assertEqual(self.session.turnos[0].acciones, [])
 
     def test_unsupported_single_answers_from_yoke(self) -> None:
         client = FakeClient(
@@ -123,18 +167,13 @@ class YokeLoopTest(unittest.TestCase):
         )
         gate = ScriptedGate([])
         answer = run_turn(
-            self.session,
-            self.registry,
-            gate,
-            client,
-            "dime el clima en mi ciudad",
-            DEFAULT_PREAPPROVED,
+            self.session, self.registry, gate, client, "dime el clima en mi ciudad", DEFAULT_PREAPPROVED, store=self.store
         )
-        self.assertEqual(
-            answer, "No se pudo manejar la petición: dime el clima en mi ciudad"
-        )
-        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(answer, "No se pudo manejar la petición: dime el clima en mi ciudad")
+        self.assertEqual(len(client.calls), 1)  # sin humanizador
         self.assertEqual(len(gate.seen), 0)
+        self.assertEqual(self.session.turnos[0].acciones, [])
+        self.assertEqual(self.session.turnos[0].resultado, answer)
 
     def test_multi_runs_in_written_order_and_humanizes_once(self) -> None:
         client = FakeClient(
@@ -146,57 +185,34 @@ class YokeLoopTest(unittest.TestCase):
         )
         gate = ScriptedGate([True, True])
         answer = run_turn(
-            self.session,
-            self.registry,
-            gate,
-            client,
-            "Leé a.txt y buscá mundo",
-            DEFAULT_PREAPPROVED,
+            self.session, self.registry, gate, client, "Leé a.txt y buscá mundo", DEFAULT_PREAPPROVED, store=self.store
         )
         self.assertEqual(answer, "Leí a.txt y encontré mundo.")
         self.assertEqual([p.tool for p in gate.seen], ["read", "search"])
         self.assertEqual(len(client.calls), 2)
         payload = json.loads(client.calls[1][1]["content"])
-        self.assertEqual(
-            [o["tool"] for o in payload["outcomes"]], ["read", "search"]
-        )
-        self.assertIn("hola", payload["outcomes"][0]["result"])
-        self.assertIn("a.txt:2", payload["outcomes"][1]["result"])
+        self.assertEqual([o["tool"] for o in payload["resultados"]], ["read", "search"])
+        self.assertIn("hola", payload["resultados"][0]["resultado"])
+        self.assertIn("a.txt:2", payload["resultados"][1]["resultado"])
+        turno = self.session.turnos[0]
+        self.assertEqual([a.tool for a in turno.acciones], ["read", "search"])
 
     def test_more_than_three_requests_rejected_without_execution(self) -> None:
-        requests = [
-            {"text": f"petición {i}", "kind": "chat"} for i in range(4)
-        ]
+        requests = [{"text": f"petición {i}", "kind": "chat"} for i in range(4)]
         client = FakeClient(plan(*requests))
         gate = ScriptedGate([])
         with self.assertRaises(YokeError) as ctx:
-            run_turn(
-                self.session,
-                self.registry,
-                gate,
-                client,
-                "cuatro cosas",
-                DEFAULT_PREAPPROVED,
-            )
+            run_turn(self.session, self.registry, gate, client, "cuatro cosas", DEFAULT_PREAPPROVED, store=self.store)
         self.assertIn("Máximo 3", str(ctx.exception))
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(len(gate.seen), 0)
+        self.assertEqual(self.session.turnos, [])
 
     def test_automatic_preapproved_read_runs_without_gate(self) -> None:
         self.session.mode = "automatic"
-        client = FakeClient(
-            plan(tool_req("leé a.txt", "read", path="a.txt")),
-            "ok",
-        )
+        client = FakeClient(plan(tool_req("leé a.txt", "read", path="a.txt")), "ok")
         gate = ScriptedGate([])
-        run_turn(
-            self.session,
-            self.registry,
-            gate,
-            client,
-            "Leé a.txt",
-            DEFAULT_PREAPPROVED,
-        )
+        run_turn(self.session, self.registry, gate, client, "Leé a.txt", DEFAULT_PREAPPROVED, store=self.store)
         self.assertEqual(len(gate.seen), 0)
         self.assertTrue(any(e.type == "execution" for e in self.session.events))
 
@@ -207,42 +223,45 @@ class YokeLoopTest(unittest.TestCase):
             "No se escribió.",
         )
         gate = ScriptedGate([False])
-        run_turn(
-            self.session,
-            self.registry,
-            gate,
-            client,
-            "Escribí b.txt",
-            DEFAULT_PREAPPROVED,
-        )
+        run_turn(self.session, self.registry, gate, client, "Escribí b.txt", DEFAULT_PREAPPROVED, store=self.store)
         self.assertEqual(len(gate.seen), 1)
         self.assertFalse((self.root / "b.txt").exists())
 
     def test_selector_unknown_tool_is_unsupported(self) -> None:
         client = FakeClient(plan(tool_req("usá git", "git")))
         gate = ScriptedGate([])
-        answer = run_turn(
-            self.session,
-            self.registry,
-            gate,
-            client,
-            "usá git",
-            DEFAULT_PREAPPROVED,
-        )
+        answer = run_turn(self.session, self.registry, gate, client, "usá git", DEFAULT_PREAPPROVED, store=self.store)
         self.assertEqual(answer, "No se pudo manejar la petición: usá git")
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(len(gate.seen), 0)
 
-    def test_run_tool_unknown(self) -> None:
-        output = run_tool(
-            self.session,
-            self.registry,
-            ScriptedGate([]),
-            "git",
-            {},
-            DEFAULT_PREAPPROVED,
-        )
-        self.assertIn("inexistente", output)
+    def test_run_tool_unknown_returns_accion(self) -> None:
+        accion = run_tool(self.session, self.registry, ScriptedGate([]), "git", {}, DEFAULT_PREAPPROVED, store=self.store)
+        self.assertEqual(accion.estado, "error")
+        self.assertIn("inexistente", accion.error or "")
+
+    def test_execution_log_records_actions(self) -> None:
+        client = FakeClient(plan(tool_req("leé a.txt", "read", path="a.txt")), "ok")
+        run_turn(self.session, self.registry, ScriptedGate([True]), client, "Leé a.txt", DEFAULT_PREAPPROVED, store=self.store)
+        rows = self.store.executions()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["tool"], "read")
+        self.assertEqual(rows[0]["estado"], "ok")
+        self.assertEqual(rows[0]["session_id"], self.session.id)
+        self.assertEqual(rows[0]["arguments"], {"path": "a.txt"})
+
+    def test_execution_log_records_rejected_and_error(self) -> None:
+        # rechazado
+        client = FakeClient(plan(tool_req("leé a.txt", "read", path="a.txt")), "no")
+        run_turn(self.session, self.registry, ScriptedGate([False]), client, "Leé a.txt", DEFAULT_PREAPPROVED, store=self.store)
+        # error (archivo inexistente, preaprobado en automatic para no pasar por gate)
+        self.session.mode = "automatic"
+        client2 = FakeClient(plan(tool_req("leé nope", "read", path="nope.txt")), "falló")
+        run_turn(self.session, self.registry, ScriptedGate([]), client2, "Leé nope", DEFAULT_PREAPPROVED, store=self.store)
+        rows = self.store.executions()
+        estados = [r["estado"] for r in rows]  # DESC
+        self.assertIn("rechazado", estados)
+        self.assertIn("error", estados)
 
     def test_parse_plan_accepts_fenced_json(self) -> None:
         content = '```json\n{"requests":[{"text":"hola","kind":"chat"}]}\n```'
@@ -255,6 +274,32 @@ class YokeLoopTest(unittest.TestCase):
         self.assertIn("no uses el formato", prompt.lower())
         self.assertIn('{"name":...', prompt)
         self.assertIn('{"requests":[...]}', prompt)
+        self.assertNotIn("Sos el selector de Yoke", prompt)
+
+    def test_selector_user_message_contains_catalog_and_previous_turn(self) -> None:
+        from yoke.models import Turno, Accion
+
+        prev = Turno(
+            peticion="hola",
+            acciones=[Accion(tool="read", arguments={"path": "a.txt"}, resultado="ok", estado="ok")],
+            resultado="listo",
+        )
+        msg = selector_user_message(self.registry, prev, "qué sigue")
+        self.assertIn('"catalogo"', msg)
+        self.assertIn('"read"', msg)
+        self.assertIn('"turno_anterior"', msg)
+        self.assertIn('"peticion": "hola"', msg)
+        self.assertIn('"peticion": "qué sigue"', msg)
+        # catálogo completo (6 tools)
+        for name in ["read", "write", "edit", "search", "list", "bash"]:
+            self.assertIn(name, msg)
+
+    def test_humanizer_prompt_has_no_invention_rule_only(self) -> None:
+        from yoke.loop import HUMANIZER_PROMPT
+
+        self.assertIn("no inventes", HUMANIZER_PROMPT.lower())
+        self.assertIn("preferí decir que no sabés", HUMANIZER_PROMPT.lower())
+        self.assertNotIn("Sos el Humanizador de Yoke", HUMANIZER_PROMPT)
 
 
 if __name__ == "__main__":
