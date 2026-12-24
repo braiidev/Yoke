@@ -6,12 +6,14 @@ from pathlib import Path
 from yoke.db import Store
 from yoke.gate import ScriptedGate
 from yoke.loop import (
+    PlanError,
     YokeError,
     parse_plan,
     run_tool,
     run_turn,
     selector_prompt,
     selector_user_message,
+    validate_plan,
 )
 from yoke.registry import Registry
 from yoke.session import Session
@@ -405,6 +407,55 @@ class YokeLoopTest(unittest.TestCase):
             [e.turn for e in self.session.events if e.type == "user_message"],
             [1, 2],
         )
+
+    def test_validate_plan_checks_arguments_against_manifest(self) -> None:
+        cases = [
+            (tool_req("leé", "read"), "faltan argumentos obligatorios"),
+            (tool_req("leé", "read", path="a.txt", extra=1), "argumentos no declarados"),
+            (tool_req("leé", "read", path=123), "se esperaba tipo string"),
+            (tool_req("leé", "read", path="a.txt", limit=0), "menor que 1"),
+            (tool_req("leé", "read", path="a.txt", limit=9999), "mayor que 5000"),
+            (tool_req("leé", "read", path="a.txt", offset=True), "se esperaba tipo integer"),
+        ]
+        for request, expected in cases:
+            with self.subTest(request=request):
+                with self.assertRaises(PlanError) as ctx:
+                    validate_plan(parse_plan(plan(request)), self.registry)
+                self.assertIn(expected, str(ctx.exception))
+        # chat, unsupported y tool inexistente (atajo unsupported) no se rechazan
+        validate_plan(
+            parse_plan(
+                plan(
+                    {"text": "hola", "kind": "chat"},
+                    {"text": "no sé", "kind": "unsupported"},
+                    tool_req("usá git", "git"),
+                )
+            ),
+            self.registry,
+        )
+        validate_plan(
+            parse_plan(plan(tool_req("leé", "read", path="a.txt", limit=10))),
+            self.registry,
+        )
+
+    def test_invalid_plan_does_not_persist_user_message(self) -> None:
+        client = FakeClient(plan(tool_req("leé a.txt", "read", path=123)))
+        gate = ScriptedGate([])
+        with self.assertRaises(YokeError) as ctx:
+            run_turn(self.session, self.registry, gate, client, "leé a.txt", store=self.store)
+        self.assertIn("se esperaba tipo string", str(ctx.exception))
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(len(gate.seen), 0)
+        self.assertEqual(self.session.turn, 0)
+        self.assertEqual(self.session.turnos, [])
+        self.assertEqual(self.session.messages, [])
+        self.assertEqual(self.session.events, [])
+        self.assertEqual(self.store.executions(), [])
+        # Un intento posterior válido queda en turn 1, sin rastro del fallo
+        client2 = FakeClient(plan({"text": "hola", "kind": "chat"}), "Hola.")
+        run_turn(self.session, self.registry, gate, client2, "hola", store=self.store)
+        self.assertEqual(self.session.turn, 1)
+        self.assertEqual([e.turn for e in self.session.events if e.type == "user_message"], [1])
 
     def test_format_action(self) -> None:
         from yoke.loop import format_action

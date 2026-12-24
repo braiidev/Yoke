@@ -77,7 +77,12 @@ Usuario → Yoke → Selector (contexto construido) → plan de 1..3 requests
 1. Cada `request` tiene `text`, `kind` y, si `kind == "tool"`, `tool` y
    `arguments`. Se ejecutan **en orden de escritura**, un solo nivel, sin anidar.
 2. Máximo 3 peticiones; si el plan trae más, `YokeError("Máximo 3...")` sin
-   ejecutar nada ni guardar Turno.
+   ejecutar nada ni guardar Turno. Antes de registrar cualquier cosa de la
+   interacción, `validate_plan` contrasta `tool` + `arguments` con el manifiesto
+   (`required`, `additionalProperties`, `type`, `enum`, `minimum`/`maximum`): si
+   falla, `YokeError` y **no se persisten** `user_message`, `messages`, `turn`
+   ni `events` del intento. Un `tool` inexistente conserva el atajo
+   `unsupported` sin Humanizador.
 3. Atajo conservado: si el plan tiene **una sola** entrada `unsupported`, Yoke
    responde directo `No se pudo manejar la petición: <text>` sin llamar al
    Humanizador. Igual si el Selector pide una herramienta inexistente.
@@ -273,8 +278,10 @@ Fallback al activar provider: `last_model` del provider → primer modelo de
   key única en `providers`/`config`. La confirmación sigue en texto hasta v3.
 - `v0.12.0`: evaluación offline y acotada con modelo; `discover` no se usa como
   puerta del Selector (ver §6).
-- Validación de argumentos (`v0.13.0`) y planes degradados (`v0.14.0`) siguen
-  en la cola.
+- `v0.13.0`: validación de `arguments` contra el manifiesto antes de proponer;
+  un plan inválido no deja rastro en la sesión.
+- Planes degradados (`v0.14.0`), confirmación seleccionable (`v0.15.0`) y
+  mejorar la experiencia del Selector (`v0.16.0`) siguen en la cola.
 
 ## 11. Método y nombres
 

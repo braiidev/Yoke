@@ -35,7 +35,10 @@ dos, el REPL sale con código 2 y pide configurar `/provider` y `/model`.
   (nunca `session.messages` ni prompt de identidad). El Humanizador recibe la
   petición y los resultados/errores reales, con la regla «no inventes».
 - **Hasta 3 peticiones** por mensaje, en orden de escritura y un solo nivel.
-  Si ninguna herramienta sirve, responde `No se pudo manejar la petición: <text>`.
+  Antes de registrar la interacción, `tool` y `arguments` se validan contra el
+  manifiesto; si el plan es inválido, da error y no persiste `user_message` ni
+  eventos del intento. Si ninguna herramienta sirve, responde
+  `No se pudo manejar la petición: <text>`.
 - **6 herramientas** en sqlite (`read`, `write`, `edit`, `search`, `list`,
   `bash`), editables sin tocar código; `search` devuelve `N coincidencias` +
   detalle. El catálogo y los `tags` se editan en la tabla `tools` de

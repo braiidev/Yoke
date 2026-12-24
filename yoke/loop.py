@@ -124,7 +124,8 @@ def selector_prompt(registry: Registry) -> str:
             "- Si el usuario concatenó 2 o 3 peticiones, separalas en orden de "
             "escritura; máximo 3, un solo nivel, sin anidar.",
             '- kind "tool": una herramienta registrada puede cumplir la '
-            "petición; incluí tool y arguments.",
+            "petición; incluí tool y arguments, usando exactamente los nombres, "
+            "tipos y argumentos obligatorios declarados.",
             '- kind "chat": corresponde conversar sin herramienta.',
             '- kind "unsupported": ninguna herramienta registrada puede '
             "cumplir la petición.",
@@ -218,6 +219,77 @@ def parse_plan(content: str | None) -> list[Request]:
         else:
             result.append(Request(text=text.strip(), kind=kind))
     return result
+
+
+_JSON_TYPES: dict[str, object] = {
+    "string": str,
+    "integer": int,
+    "number": (int, float),
+    "boolean": bool,
+    "object": dict,
+    "array": list,
+    "null": type(None),
+}
+
+
+def _matches_type(value: object, expected: str) -> bool:
+    if expected == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    py_type = _JSON_TYPES.get(expected)
+    if isinstance(py_type, tuple):
+        return isinstance(value, py_type)
+    return isinstance(value, py_type) if isinstance(py_type, type) else True
+
+
+def validate_plan(requests: list[Request], registry: Registry) -> None:
+    """Valida arguments contra el manifiesto antes de proponer/gatear.
+
+    Un `tool` inexistente se deja pasar a propósito: `run_turn` ya lo atiende
+    con el atajo `unsupported` sin Humanizador, sin ejecutar nada.
+    """
+    for request in requests:
+        if request.kind != "tool":
+            continue
+        manifest = registry.get(request.tool or "")
+        if manifest is None:
+            continue
+        schema = manifest.parameters or {}
+        props = schema.get("properties") or {}
+        required = schema.get("required") or []
+        args = request.arguments
+        missing = [key for key in required if key not in args]
+        if missing:
+            raise PlanError(
+                f"{manifest.name}: faltan argumentos obligatorios: {', '.join(missing)}."
+            )
+        if schema.get("additionalProperties") is False:
+            extra = [key for key in args if key not in props]
+            if extra:
+                raise PlanError(
+                    f"{manifest.name}: argumentos no declarados: {', '.join(extra)}."
+                )
+        for key, value in args.items():
+            spec = props.get(key)
+            if not isinstance(spec, dict):
+                continue
+            expected = spec.get("type")
+            if isinstance(expected, str) and not _matches_type(value, expected):
+                raise PlanError(
+                    f"{manifest.name}.{key}: se esperaba tipo {expected}."
+                )
+            if "enum" in spec and value not in spec["enum"]:
+                raise PlanError(f"{manifest.name}.{key}: valor fuera de enum.")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                if "minimum" in spec and value < spec["minimum"]:
+                    raise PlanError(
+                        f"{manifest.name}.{key}: menor que {spec['minimum']}."
+                    )
+                if "maximum" in spec and value > spec["maximum"]:
+                    raise PlanError(
+                        f"{manifest.name}.{key}: mayor que {spec['maximum']}."
+                    )
 
 
 def run_tool(
@@ -330,12 +402,6 @@ def run_turn(
     user_text: str,
     store: Store | None = None,
 ) -> str:
-    # turn cuenta solo turnos usuario→modelo, alineado con len(turnos) y Event.turn.
-    # Las líneas de comando no lo incrementan; sesiones viejas no se reescriben.
-    session.turn = len(session.turnos) + 1
-    session.messages.append({"role": "user", "content": user_text})
-    session.log("user_message", text=user_text)
-
     previous = session.turnos[-1] if session.turnos else None
     selector_messages = [
         {
@@ -344,12 +410,20 @@ def run_turn(
         }
     ]
     raw = _model_call(session, client, selector_messages)
-    session.log("selector_response", content=raw[:2000])
     try:
         requests = parse_plan(raw)
+        validate_plan(requests, registry)
     except PlanError as exc:
-        session.log("error", message=str(exc))
+        # Sin mutar session: un plan inválido no persiste user_message ni eventos.
         raise YokeError(str(exc)) from exc
+
+    # Recién con plan válido se registra el turno: turn cuenta solo turnos
+    # usuario→modelo, alineado con len(turnos) y Event.turn. Las líneas de
+    # comando no lo incrementan; sesiones viejas no se reescriben.
+    session.turn = len(session.turnos) + 1
+    session.messages.append({"role": "user", "content": user_text})
+    session.log("user_message", text=user_text)
+    session.log("selector_response", content=raw[:2000])
     session.log(
         "plan", requests=[request.to_dict() for request in requests]
     )
