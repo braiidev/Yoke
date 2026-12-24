@@ -152,7 +152,7 @@ class MenusTest(unittest.TestCase):
         other.turnos = [Turno(peticion="hola", resultado="chau")]
         other_path = default_session_dir() / f"{other.id}.json"
         other.save(other_path)
-        self.io.answers = ["abrir", "1", "volver"]
+        self.io.answers = ["abrir", other.id, "volver"]
         dispatch(self.state, "session")
         self.assertEqual(self.state.session.id, other.id)
         self.assertEqual(self.state.session.cwd, other.cwd)
@@ -161,6 +161,66 @@ class MenusTest(unittest.TestCase):
         self.assertEqual(self.state.session_path, other_path)
         self.assertTrue(self.session_path.exists())  # actual guardada al cambiar
         self.assertIn(other.id, self.io.text())
+
+    def test_session_lists_all_with_star_on_current_and_protects_active(self) -> None:
+        self.session.save(self.session_path)
+        other = Session.new(str(self.root / "otro"))
+        other_path = default_session_dir() / f"{other.id}.json"
+        other.save(other_path)
+        self.io.answers = [
+            "abrir", self.session.id,
+            "eliminar", self.session.id,
+            "volver",
+        ]
+        dispatch(self.state, "session")
+        text = self.io.text()
+        self.assertIn("sesiones:", text)
+        self.assertNotIn("sesiones previas:", text)
+        self.assertIn(f"actual: {self.session.id}", text)
+        self.assertRegex(text, rf"\* \[\d+\] {self.session.id}")
+        self.assertRegex(text, rf"\s+\[\d+\] {other.id}")
+        self.assertIn("Ya es la sesión actual.", text)
+        self.assertIn("No se puede eliminar la sesión activa", text)
+        self.assertTrue(self.session_path.exists())
+        self.assertTrue(other_path.exists())
+        self.assertEqual(self.state.session.id, self.session.id)
+
+    def test_session_lists_unsaved_current_with_star(self) -> None:
+        other = Session.new(str(self.root / "otro"))
+        other_path = default_session_dir() / f"{other.id}.json"
+        other.save(other_path)
+        self.assertFalse(self.session_path.exists())
+        self.io.answers = ["volver"]
+        dispatch(self.state, "session")
+        text = self.io.text()
+        self.assertRegex(text, rf"\* \[\d+\] {self.session.id}")
+        self.assertRegex(text, rf"\s+\[\d+\] {other.id}")
+
+    def test_session_can_delete_inactive_session(self) -> None:
+        self.session.save(self.session_path)
+        other = Session.new(str(self.root / "otro"))
+        other_path = default_session_dir() / f"{other.id}.json"
+        other.save(other_path)
+        self.io.answers = ["eliminar", other.id, "volver"]
+        dispatch(self.state, "session")
+        self.assertFalse(other_path.exists())
+        self.assertTrue(self.session_path.exists())
+        self.assertIn(f"[OK] sesión eliminada: {other.id}", self.io.text())
+
+    def test_mode_and_effort_mark_current_option(self) -> None:
+        self.io.answers = ["volver"]
+        dispatch(self.state, "mode")
+        self.assertIn("* [ 1 ] manual", self.io.text())
+        self.session.mode = "automatic"
+        self.io.output.clear()
+        self.io.answers = ["volver"]
+        dispatch(self.state, "mode")
+        self.assertIn("* [ 2 ] automatic", self.io.text())
+        self.connection.reasoning_effort = "low"
+        self.io.output.clear()
+        self.io.answers = ["volver"]
+        dispatch(self.state, "effort")
+        self.assertIn("* [ 2 ] low", self.io.text())
 
     def test_history_shows_turnos_and_action_states(self) -> None:
         self.session.turnos = [

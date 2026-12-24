@@ -213,7 +213,10 @@ Ningún comando recibe args: si se pasan, avisa y abre el submenú igual. Cada
 comando entra a su propio submenú, incluso los de solo lectura, muestra
 `[ volver ]` y lo consume ahí (nunca cae al prompt principal ni al Selector).
 Toda selección/edición confirmada cambia en caliente y persiste en DB cuando
-corresponde. Vista 2.5v: texto plano con `[ 1 ] ... [ volver ]`, sin
+corresponde. En las vistas con lista y estado se aplica una regla única: **todas
+las entradas, sin dedup, con `*` en la actual** (`/provider`, `/model`, `/session`,
+`/mode`, `/effort`), con la activa protegida contra eliminación cuando existe.
+Vista 2.5v: texto plano con `[ 1 ] ... [ volver ]`, sin
 dependencias; v3 será **puro estilismo** sobre la misma lógica/estado.
 
 | Comando | Submenú / efecto |
@@ -224,7 +227,7 @@ dependencias; v3 será **puro estilismo** sobre la misma lógica/estado.
 | `/mode` | `manual` / `automatic` en caliente, persiste en sesión |
 | `/provider` | Muestra actual `*`, lista y CRUD: seleccionar / agregar / editar / eliminar. `api_key` enmascarada (`****` + últimos 4). No se elimina el activo. Activar = hot-swap de url/key/effort + persistencia |
 | `/model` | Muestra `current *` y lista `GET {base_url}/models` del provider activo; seleccionar o ingresar manual si `/models` falla. Guarda `model` en config y `last_model` del provider |
-| `/session` | Estado actual + sesiones previas; abrir (guarda actual y restaura `cwd` y turnos de la elegida) o eliminar |
+| `/session` | Estado actual + todas las sesiones con `*` en la actual; abrir (guarda actual y restaura `cwd` y turnos de la elegida; abrir la actual = aviso) o eliminar (bloquea la activa) |
 | `/history` | Turnos de la sesión actual con Acciones y estado (`ok/error/rechazado`) |
 | `/new` | Guarda actual y crea sesión limpia |
 | `/config` | Puro Yoke (sonidos, themes, carpeta default, modo, etc.): sin credenciales ni conexión; contenido por definir |

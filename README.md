@@ -63,7 +63,7 @@ cada uno consume su propio `volver` (incluidos los de solo lectura):
 | `/mode` | Elige `manual` / `automatic` |
 | `/provider` | CRUD de proveedores y selección en caliente (nombre, `base_url`, `api_key`, `effort`) |
 | `/model` | Muestra el modelo actual `*`, lista `GET /models` del provider y permite seleccionarlo o ingresarlo a mano |
-| `/session` | Estado actual + sesiones previas; abrir (restaura `cwd`) o eliminar |
+| `/session` | Estado actual + todas las sesiones con `*` en la actual; abrir (restaura `cwd`) o eliminar, con la activa protegida |
 | `/history` | Turnos de la sesión actual con sus Acciones y estados |
 | `/new` | Crea sesión nueva |
 | `/config` | Ajustes de Yoke (sin credenciales ni conexión; contenido por definir) |

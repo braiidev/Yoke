@@ -97,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         session_path = args.session or (
             default_session_dir() / f"{session.id}.json"
         )
+        session.save(session_path)
 
     store = Store()
     registry = Registry(store)

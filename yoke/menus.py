@@ -94,6 +94,7 @@ def _menu(
     title: str,
     options: list[tuple[str, str]],
     lines: list[str] | None = None,
+    current: str | None = None,
 ) -> str | None:
     """Muestra estado + opciones y devuelve la clave elegida (None = volver/EOF)."""
     while True:
@@ -103,7 +104,8 @@ def _menu(
             _line(state, text)
         _line(state)
         for index, (key, label) in enumerate(options, 1):
-            _line(state, f"  [ {index} ] {label}")
+            mark = "*" if key == current else " "
+            _line(state, f"  {mark} [ {index} ] {label}")
         _line(state, "  [ volver ]")
         raw = state.io.ask("  > ").lower()
         if raw in {"", "volver", "v", "q", "salir", "0"}:
@@ -139,12 +141,10 @@ def _sessions_list(state: ShellState) -> list[tuple[Path, dict]]:
     directory = default_session_dir()
     if not directory.exists():
         return []
-    files = [
-        path
-        for path in directory.glob("*.json")
-        if path.resolve() != state.session_path.resolve()
-    ]
-    files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    # Sin dedup: se listan todas, incluida la actual (marcada con *).
+    files = sorted(
+        directory.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True
+    )
     result: list[tuple[Path, dict]] = []
     for path in files:
         try:
@@ -154,6 +154,9 @@ def _sessions_list(state: ShellState) -> list[tuple[Path, dict]]:
             result.append((path, data))
         except (OSError, ValueError):
             continue
+    # Si la sesión actual aún no se guardó en disco, se lista igual desde memoria.
+    if not any(path.resolve() == state.session_path.resolve() for path, _ in result):
+        result.insert(0, (state.session_path, state.session.to_dict()))
     return result
 
 
@@ -246,6 +249,7 @@ def menu_mode(state: ShellState) -> None:
             "/mode",
             [("manual", "manual"), ("automatic", "automatic")],
             [f"  actual: {state.session.mode}"],
+            current=state.session.mode,
         )
         if choice is None:
             return
@@ -404,7 +408,7 @@ def menu_model(state: ShellState) -> None:
 
 def menu_session(state: ShellState) -> None:
     while True:
-        others = _sessions_list(state)
+        sessions = _sessions_list(state)
         lines = [
             f"  actual: {state.session.id}",
             f"  ruta: {state.session_path}",
@@ -413,31 +417,36 @@ def menu_session(state: ShellState) -> None:
             f"  modelo: {state.connection.model or '(sin modelo)'}",
             f"  turnos: {len(state.session.turnos)}  eventos: {len(state.session.events)}",
         ]
-        if others:
-            lines.append("  sesiones previas:")
-            for index, (path, data) in enumerate(others, 1):
+        if sessions:
+            lines.append("  sesiones:")
+            for index, (path, data) in enumerate(sessions, 1):
+                mark = "*" if path.resolve() == state.session_path.resolve() else " "
                 lines.append(
-                    f"    [{index}] {data.get('id', path.stem)}  "
+                    f"  {mark} [{index}] {data.get('id', path.stem)}  "
                     f"turnos: {len(data.get('turnos', []))}  "
                     f"cwd: {data.get('cwd', '?')}"
                 )
         else:
-            lines.append("  (sin otras sesiones)")
+            lines.append("  (sin sesiones)")
         options = []
-        if others:
+        if sessions:
             options = [("abrir", "abrir"), ("eliminar", "eliminar")]
         choice = _menu(state, "/session", options, lines)
         if choice is None:
             return
-        ids = [data.get("id", path.stem) for path, data in others]
+        ids = [data.get("id", path.stem) for path, data in sessions]
         selected = _pick(
             state, "  número o id de la sesión (vacío para volver): ", ids
         )
         if not selected:
             continue
         index = ids.index(selected)
-        path = others[index][0]
+        path = sessions[index][0]
+        is_current = path.resolve() == state.session_path.resolve()
         if choice == "abrir":
+            if is_current:
+                _line(state, "  Ya es la sesión actual.")
+                continue
             from .session import Session
 
             state.session.save(state.session_path)
@@ -447,6 +456,9 @@ def menu_session(state: ShellState) -> None:
             state.session.model = state.connection.model or None
             _line(state, f"  [OK] sesión abierta: {state.session.id}  cwd: {state.session.cwd}")
         elif choice == "eliminar":
+            if is_current:
+                _line(state, "  No se puede eliminar la sesión activa; abrí otra primero.")
+                continue
             path.unlink()
             _line(state, f"  [OK] sesión eliminada: {selected}")
 
@@ -506,11 +518,13 @@ def menu_config(state: ShellState) -> None:
 
 def menu_effort(state: ShellState) -> None:
     while True:
+        current = state.connection.reasoning_effort or "none"
         choice = _menu(
             state,
             "/effort",
             [(effort, effort) for effort in EFFORTS],
-            [f"  actual: {state.connection.reasoning_effort or 'none'} (none = apagado)"],
+            [f"  actual: {current} (none = apagado)"],
+            current=current,
         )
         if choice is None:
             return
