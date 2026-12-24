@@ -158,6 +158,37 @@ class StoreTest(unittest.TestCase):
             }
         self.assertTrue({"config", "tools", "execution_log", "providers"} <= names)
 
+    def test_api_key_not_duplicated_when_provider_active(self) -> None:
+        self.store.save_provider(Provider("groq", "https://api.groq.com/openai/v1", "k-secreta"))
+        self.store.save_config(
+            Config(provider="groq", api_key="copia", model="m1")
+        )
+        self.assertEqual(self.store.get_config().api_key, "")
+        self.assertEqual(self.store.get_provider("groq").api_key, "k-secreta")
+        self.assertEqual(Store(self.path).get_config().api_key, "")
+        # config directa (sin provider) sí guarda la key
+        self.store.save_config(Config(api_key="k-directa", model="m1"))
+        self.assertEqual(Store(self.path).get_config().api_key, "k-directa")
+
+    def test_migration_cleans_duplicated_key_from_old_db(self) -> None:
+        path = Path(self.temp.name) / "dup.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE config (id INTEGER PRIMARY KEY CHECK (id = 1), base_url TEXT, api_key TEXT, model TEXT, reasoning_effort TEXT, provider TEXT);
+            CREATE TABLE providers (name TEXT PRIMARY KEY, base_url TEXT NOT NULL, api_key TEXT NOT NULL, reasoning_effort TEXT, last_model TEXT NOT NULL DEFAULT '');
+            CREATE TABLE tools (nombre TEXT PRIMARY KEY, descripcion TEXT NOT NULL, risk TEXT NOT NULL, parameters TEXT NOT NULL, tags TEXT NOT NULL);
+            CREATE TABLE execution_log (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, timestamp REAL, tool TEXT, arguments TEXT, resultado_o_error TEXT, estado TEXT);
+            INSERT INTO providers VALUES ('groq','https://api.groq.com/openai/v1','k-secreta',NULL,'m1');
+            INSERT INTO config VALUES (1,'https://api.groq.com/openai/v1','k-secreta','m1',NULL,'groq');
+            """
+        )
+        conn.commit()
+        conn.close()
+        store = Store(path)
+        self.assertEqual(store.get_config().api_key, "")
+        self.assertEqual(store.get_provider("groq").api_key, "k-secreta")
+
     def test_default_path_respects_xdg_data_home(self) -> None:
         with mock.patch.dict(
             "os.environ", {"XDG_DATA_HOME": self.temp.name}

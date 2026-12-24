@@ -57,6 +57,23 @@ class ToolsTest(unittest.TestCase):
         self.assertIn("código: 0", output)
         self.assertIn("hola", output)
 
+    def test_bash_nonzero_raises_with_code_and_real_output(self) -> None:
+        with self.assertRaises(ToolError) as ctx:
+            execute("bash", {"command": "printf 'falló'; echo 'no existe' >&2; exit 127"}, str(self.root))
+        self.assertIn("código: 127", str(ctx.exception))
+        self.assertIn("falló", str(ctx.exception))
+        self.assertIn("no existe", str(ctx.exception))
+
+    def test_bash_strips_ansi_escapes(self) -> None:
+        output = execute(
+            "bash",
+            {"command": r"printf '\033[38;5;226msunny\033[0m\n'"},
+            str(self.root),
+        )
+        self.assertIn("código: 0", output)
+        self.assertIn("sunny", output)
+        self.assertNotIn("\x1b", output)
+
     def test_search(self) -> None:
         output = execute("search", {"query": "mundo"}, str(self.root))
         self.assertTrue(output.startswith("1 coincidencia"))

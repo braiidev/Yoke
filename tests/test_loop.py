@@ -361,6 +361,51 @@ class YokeLoopTest(unittest.TestCase):
         self.assertIn("[RUN] read: a.txt", out)
         self.assertIn("[OK]", out)
 
+    def test_bash_nonzero_is_error_for_view_log_and_humanizer(self) -> None:
+        import contextlib, io
+
+        client = FakeClient(
+            plan(tool_req("corré monitor", "bash", command="printf 'not found' >&2; exit 127")),
+            "Falló con código 127.",
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            answer = run_turn(
+                self.session,
+                self.registry,
+                ScriptedGate(["once"]),
+                client,
+                "corré monitor",
+                store=self.store,
+            )
+        self.assertEqual(answer, "Falló con código 127.")
+        accion = self.session.turnos[0].acciones[0]
+        self.assertEqual(accion.estado, "error")
+        self.assertIn("código: 127", accion.error or "")
+        self.assertIn("not found", accion.error or "")
+        self.assertIn("[ERROR] código: 127", buf.getvalue())
+        self.assertNotIn("[OK]", buf.getvalue())
+        rows = self.store.executions()
+        self.assertEqual(rows[0]["estado"], "error")
+        self.assertIn("código: 127", rows[0]["resultado_o_error"])
+        payload = json.loads(client.calls[1][1]["content"])
+        self.assertEqual(payload["resultados"][0]["estado"], "error")
+        self.assertIn("código: 127", payload["resultados"][0]["error"])
+
+    def test_turn_counts_only_model_turns(self) -> None:
+        client = FakeClient(
+            plan({"text": "primero", "kind": "chat"}), "r1",
+            plan({"text": "segundo", "kind": "chat"}), "r2",
+        )
+        run_turn(self.session, self.registry, ScriptedGate([]), client, "primero", store=self.store)
+        run_turn(self.session, self.registry, ScriptedGate([]), client, "segundo", store=self.store)
+        self.assertEqual(self.session.turn, 2)
+        self.assertEqual(len(self.session.turnos), 2)
+        self.assertEqual(
+            [e.turn for e in self.session.events if e.type == "user_message"],
+            [1, 2],
+        )
+
     def test_format_action(self) -> None:
         from yoke.loop import format_action
         self.assertEqual(format_action("read", {"path": "README.md"}), "read: README.md")

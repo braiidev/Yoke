@@ -253,6 +253,13 @@ class Store:
                     )
                     """
                 )
+            # Una sola fuente de verdad: con provider activo la key vive en providers.
+            conn.execute(
+                "UPDATE config SET api_key = '' "
+                "WHERE provider IS NOT NULL "
+                "AND EXISTS (SELECT 1 FROM providers "
+                "WHERE providers.name = config.provider)"
+            )
 
     def _bootstrap_tools(self) -> None:
         with self._connection() as conn:
@@ -291,6 +298,8 @@ class Store:
         )
 
     def save_config(self, config: Config) -> None:
+        # Con provider activo la key se guarda solo en providers.
+        api_key = "" if config.provider else config.api_key
         with self._connection() as conn:
             conn.execute(
                 "INSERT INTO config "
@@ -303,7 +312,7 @@ class Store:
                 "provider=excluded.provider",
                 (
                     config.base_url,
-                    config.api_key,
+                    api_key,
                     config.model,
                     config.reasoning_effort,
                     config.provider,

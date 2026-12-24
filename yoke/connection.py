@@ -39,7 +39,8 @@ class Connection:
     def to_config(self) -> Config:
         return Config(
             base_url=self.base_url,
-            api_key=self.api_key,
+            # Con provider activo la key se guarda solo en providers.
+            api_key="" if self.provider else self.api_key,
             model=self.model,
             reasoning_effort=self.reasoning_effort,
             provider=self.provider,
@@ -56,6 +57,7 @@ class Connection:
 def connection_from_env(store: Store, session: Session) -> Connection:
     """Precedencia al arrancar: env > sqlite > default."""
     config = store.get_config()
+    provider = store.get_provider(config.provider) if config.provider else None
     env_keys = (
         "YOKE_API_KEY",
         "YOKE_MODEL",
@@ -65,7 +67,8 @@ def connection_from_env(store: Store, session: Session) -> Connection:
     from_env = any(os.environ.get(k) for k in env_keys)
     conn = Connection(
         base_url=config.base_url,
-        api_key=config.api_key,
+        # Una sola fuente: provider activo → providers; config directa → config.
+        api_key=provider.api_key if provider else config.api_key,
         model=config.model or session.model or "",
         reasoning_effort=config.reasoning_effort,
         provider=config.provider,

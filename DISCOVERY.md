@@ -1,6 +1,7 @@
 # Estructura — Yoke v2 (documento canónico)
 
-Estado: acordado y construido por capas hasta `v0.7.0` (VERDE 2026-12-23).
+Estado: acordado y construido por capas hasta `v0.9.0` (correcciones mínimas, en
+verificación); documentación de la Estructura v2 desde `v0.8.0`.
 Alcance: qué es Yoke, cómo arma el contexto, cómo decide y ejecuta, dónde vive
 el estado y qué queda pendiente. Todo lo descriptivo acá corresponde al código
 real de `yoke/`; la cola de trabajo está en `TODO.md`.
@@ -94,7 +95,15 @@ Bootstrap de 6 tools en sqlite (`tools`), editables ahí mismo:
 | `edit` | `write` | Reemplaza una única aparición exacta |
 | `search` | `read` | Búsqueda léxica local; devuelve `N coincidencias` + detalle (tope 100) |
 | `list` | `read` | Lista entradas de un directorio |
-| `bash` | `exec` | Ejecuta comando de shell en `cwd`, timeout 60 s |
+| `bash` | `exec` | Ejecuta comando de shell en `cwd`, timeout 60 s; limpia escapes ANSI y falla si `returncode != 0` |
+
+**Dos catalogaciones separadas:** el plan del Selector se valida por forma y
+existencia (`parse_plan` + `registry.get`) antes de ejecutar; la ejecución se
+clasifica en `run_tool` sobre una única `Accion` (`ok | error | rechazado`) de
+donde salen `[RUN]/[OK]/[ERROR]/[CANCEL]`, el `Turno` y `execution_log`.
+`execute()` lanza `ToolError` en fallo, incluido `bash` con
+`returncode != 0` (mensaje `código: N` + stdout/stderr reales, sin ANSI); el
+Humanizador recibe ese estado y ese texto, no una inferencia sobre «ok».
 
 `ToolManifest`: `nombre`, `descripcion`, `risk` (`read|write|exec|net`),
 `parameters` (JSON Schema), `tags` (JSON). `Registry` **no cachea**: un cambio
@@ -134,9 +143,14 @@ y después `[OK] <resumen>` / `[ERROR] <error>` / `[CANCEL] <acción>`.
   `reasoning_effort`, `last_model`), `tools` y `execution_log` (append-only).
   La DB es recreable desde 0 sin datos críticos; `Store` migra columnas nuevas
   sin borrar datos.
+- **Una sola fuente de verdad para la `api_key`:** con provider activo vive en
+  `providers` y `config.api_key` queda vacía (la migración limpia copias
+  duplicadas); sin provider activo («config directa»), vive en `config`.
 - **Sesiones JSON** (`~/.local/share/yoke/sessions/<id>.json`): `id`, `cwd`,
   `mode`, `model`, `turn`, `events`, `messages` (respaldo), `turnos`,
-  `allowed_commands`.
+  `allowed_commands`. `turn` cuenta solo turnos usuario→modelo (alineado con
+  `len(turnos)` y `Event.turn`); los comandos no lo incrementan y las sesiones
+  viejas no se reescriben.
 
 ```mermaid
 erDiagram
@@ -186,16 +200,19 @@ erDiagram
     }
 ```
 
-**Precedencia al arrancar:** `YOKE_*` > `config` sqlite > default
-(`DEFAULT_BASE_URL = https://api.groq.com/openai/v1`). Variables:
+**Precedencia al arrancar:** `YOKE_*` > sqlite (`providers` si hay provider
+activo, si no `config`) > default (`DEFAULT_BASE_URL =
+https://api.groq.com/openai/v1`). Variables:
 `YOKE_API_KEY`, `YOKE_MODEL`, `YOKE_BASE_URL`, `YOKE_REASONING_EFFORT`,
 `YOKE_TIMEOUT`. Los cambios hechos en submenú aplican en caliente a la sesión y
 persisten en sqlite; `YOKE_*` vuelve a pisar en el próximo arranque.
 
 ## 9. Comandos de control (submenús, sin argumentos)
 
-Ningún comando recibe args: si se pasan, avisa y abre el submenú igual. Toda
-selección/edición confirmada cambia en caliente y persiste en DB cuando
+Ningún comando recibe args: si se pasan, avisa y abre el submenú igual. Cada
+comando entra a su propio submenú, incluso los de solo lectura, muestra
+`[ volver ]` y lo consume ahí (nunca cae al prompt principal ni al Selector).
+Toda selección/edición confirmada cambia en caliente y persiste en DB cuando
 corresponde. Vista 2.5v: texto plano con `[ 1 ] ... [ volver ]`, sin
 dependencias; v3 será **puro estilismo** sobre la misma lógica/estado.
 
@@ -210,7 +227,7 @@ dependencias; v3 será **puro estilismo** sobre la misma lógica/estado.
 | `/session` | Estado actual + sesiones previas; abrir (guarda actual y restaura `cwd` y turnos de la elegida) o eliminar |
 | `/history` | Turnos de la sesión actual con Acciones y estado (`ok/error/rechazado`) |
 | `/new` | Guarda actual y crea sesión limpia |
-| `/config` | Solo lectura: config efectiva, key enmascarada y fuente |
+| `/config` | Puro Yoke (sonidos, themes, carpeta default, modo, etc.): sin credenciales ni conexión; contenido por definir |
 | `/effort` | `none` (apagado) / `low` / `medium` / `high`; hot-swap + persiste en config y provider |
 | `/memory` | Placeholder: «idea, sin datos» (Yoke no aprende nada) |
 | `/quit` `/exit` | Sale guardando la sesión |
@@ -225,13 +242,12 @@ Fallback al activar provider: `last_model` del provider → primer modelo de
 - `/connect` eliminado: `/provider` + `/model` + `/effort` cubren la conexión.
 - `/memory` queda como idea hasta definir qué aprende Yoke, quién lo escribe y
   cómo se inyecta sin romper el stateless del Selector.
-- Correcciones mínimas detectadas en sesión real y cola para `v0.9.0`
-  (`TODO.md`): `bash` con código de salida no cero marcado `ok`, `volver` suelto
-  enviado al Selector, escapes ANSI en salida de `bash`, `session.turn` vs
-  cantidad de turnos, `api_key` duplicada en `config`/`providers`, y
-  confirmación seleccionable por teclado (estilismo v3).
-- Evaluación de `discover`/selector, validación de argumentos y planes degradados
-  siguen en la cola (`v0.10.0`–`v0.12.0`).
+- `v0.9.0` resolvió las correcciones mínimas detectadas en la sesión real
+  `9a5fcb855e84`: clasificación del código de retorno de `bash`, submenús que
+  consumen `volver`, limpieza de ANSI, `session.turn` por turno del modelo y
+  key única en `providers`/`config`. La confirmación sigue en texto hasta v3.
+- CRUD de `tools` y evaluación de `discover`/selector (`v0.10.0`), validación de
+  argumentos (`v0.11.0`) y planes degradados (`v0.12.0`) siguen en la cola.
 
 ## 11. Método y nombres
 

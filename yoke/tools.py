@@ -1,11 +1,20 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
 BASH_TIMEOUT = 60
 MAX_OUTPUT = 8000
+ANSI_ESCAPES = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))"
+)
+
+
+def _strip_ansi(text: str) -> str:
+    """Quita secuencias de escape ANSI (colores, títulos) de salidas de shell."""
+    return ANSI_ESCAPES.sub("", text)
 
 
 class ToolError(Exception):
@@ -119,10 +128,15 @@ def _bash(args: dict, cwd: str) -> str:
         raise ToolError(f"Timeout de {BASH_TIMEOUT}s ejecutando: {command}") from exc
     except OSError as exc:
         raise ToolError(f"No se pudo ejecutar: {exc}") from exc
-    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    output = _strip_ansi(((proc.stdout or "") + (proc.stderr or "")).strip())
     if len(output) > MAX_OUTPUT:
         output = output[:MAX_OUTPUT] + "\n(truncado)"
-    return f"código: {proc.returncode}\n{output or '(sin salida)'}"
+    detail = f"código: {proc.returncode}\n{output or '(sin salida)'}"
+    if proc.returncode != 0:
+        # Un código de salida no cero es fallo de ejecución, no éxito del plan.
+        # Se conservan código y stdout/stderr reales para el humanizador.
+        raise ToolError(detail)
+    return detail
 
 
 def _search(args: dict, cwd: str) -> str:

@@ -29,7 +29,7 @@ Comandos (sin argumentos; cada uno abre su submenú):
   /session    estado y navegación de sesiones
   /history    turnos de la sesión actual
   /new        crear sesión nueva
-  /config     configuración efectiva (solo lectura)
+  /config     ajustes de Yoke (sin credenciales; por definir)
   /effort     esfuerzo de razonamiento (none = apagado)
   /memory     idea, sin datos todavía
   /quit /exit salir guardando la sesión
@@ -211,19 +211,15 @@ def _activate(state: ShellState, provider: Provider) -> None:
 
 
 def menu_help(state: ShellState) -> None:
-    _line(state, HELP.strip())
+    _menu(state, "/help", [], [HELP.strip()])
 
 
 def menu_tools(state: ShellState) -> None:
-    _line(state)
-    _line(state, "  -- /tools --")
-    for manifest in state.registry.active():
-        _line(
-            state,
-            f"  - {manifest.name} [{manifest.risk.value}]: "
-            f"{manifest.description}",
-        )
-    _line(state, "  [ volver ]")
+    lines = [
+        f"  - {manifest.name} [{manifest.risk.value}]: {manifest.description}"
+        for manifest in state.registry.active()
+    ]
+    _menu(state, "/tools", [], lines)
 
 
 def menu_discover(state: ShellState) -> None:
@@ -456,26 +452,24 @@ def menu_session(state: ShellState) -> None:
 
 
 def menu_history(state: ShellState) -> None:
-    _line(state)
-    _line(state, "  -- /history --")
+    lines: list[str] = []
     turnos = state.session.turnos
     if not turnos:
-        _line(state, "  Sin turnos en esta sesión.")
+        lines.append("  Sin turnos en esta sesión.")
     for index, turno in enumerate(turnos, 1):
-        _line(state, f"  [{index}] {turno.peticion[:120]}")
+        lines.append(f"  [{index}] {turno.peticion[:120]}")
         if not turno.acciones:
-            _line(state, "      (sin acciones)")
+            lines.append("      (sin acciones)")
         for accion in turno.acciones:
             detail = (accion.resultado or accion.error or "").splitlines()
             summary = detail[0][:120] if detail else ""
-            _line(
-                state,
+            lines.append(
                 f"      - {accion.tool} {accion.arguments} => {accion.estado}"
-                + (f" :: {summary}" if summary else ""),
+                + (f" :: {summary}" if summary else "")
             )
         if turno.resultado:
-            _line(state, f"      respuesta: {turno.resultado[:160]}")
-    _line(state, "  [ volver ]")
+            lines.append(f"      respuesta: {turno.resultado[:160]}")
+    _menu(state, "/history", [], lines)
 
 
 def menu_new(state: ShellState) -> None:
@@ -498,17 +492,16 @@ def menu_new(state: ShellState) -> None:
 
 
 def menu_config(state: ShellState) -> None:
-    conn = state.connection
-    _line(state)
-    _line(state, "  -- /config --")
-    _line(state, f"  provider: {conn.provider or '(config directa)'}")
-    _line(state, f"  base_url: {conn.base_url}")
-    _line(state, f"  model: {conn.model or '(sin modelo)'}")
-    _line(state, f"  reasoning_effort: {conn.reasoning_effort or 'none'}")
-    _line(state, f"  api_key: {mask_key(conn.api_key)}")
-    _line(state, f"  fuente: env > sqlite > default (efectiva al arrancar: {conn.source})")
-    _line(state, f"  cwd: {state.session.cwd}")
-    _line(state, "  [ volver ]")
+    # Puro Yoke: sin credenciales ni conexión (eso vive en /provider, /model, /effort).
+    _menu(
+        state,
+        "/config",
+        [],
+        [
+            "  Ajustes generales de Yoke (sonidos, themes, carpeta default, modo, etc.).",
+            "  Sin definir todavía; la conexión se gestiona en /provider, /model y /effort.",
+        ],
+    )
 
 
 def menu_effort(state: ShellState) -> None:
@@ -527,10 +520,12 @@ def menu_effort(state: ShellState) -> None:
 
 
 def menu_memory(state: ShellState) -> None:
-    _line(state)
-    _line(state, "  -- /memory --")
-    _line(state, "  Idea, sin datos todavía: Yoke no aprende nada de vos por ahora.")
-    _line(state, "  [ volver ]")
+    _menu(
+        state,
+        "/memory",
+        [],
+        ["  Idea, sin datos todavía: Yoke no aprende nada de vos por ahora."],
+    )
 
 
 MENUS = {

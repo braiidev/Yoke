@@ -132,7 +132,6 @@ def main(argv: list[str] | None = None) -> int:
             store=store,
             state=state,
         )
-        session.turn += 1
         session.save(state.session_path)
         return 0
 
@@ -157,7 +156,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         if result == "quit":
             break
-        session.turn += 1
         session.save(state.session_path)
 
     session.save(state.session_path)

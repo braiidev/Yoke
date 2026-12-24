@@ -46,11 +46,14 @@ dos, el REPL sale con código 2 y pide configurar `/provider` y `/model`.
   eso `bash`, `risk=exec`, pide en automático; cambiar su `risk` en sqlite
   cambia el comportamiento sin excepción en código). Vista en vivo:
   `[RUN] ...` antes de cada acción, `[OK]`/`[ERROR]`/`[CANCEL]` después, y
-  opciones `[ once ] [ always ] [ cancel ]`.
+  opciones `[ once ] [ always ] [ cancel ]`. Un código de salida distinto de
+  cero (`bash` incluido) se cataloga como `error` con `código: N` y la salida
+  real, sin escapes ANSI; el Humanizador trabaja sobre ese estado verdadero.
 
 ## Comandos (submenús, sin argumentos)
 
-Todos se escriben solos y abren su submenú con estado + opciones numeradas:
+Todos se escriben solos y abren su submenú con estado + opciones numeradas;
+cada uno consume su propio `volver` (incluidos los de solo lectura):
 
 | Comando | Qué hace |
 |---|---|
@@ -63,7 +66,7 @@ Todos se escriben solos y abren su submenú con estado + opciones numeradas:
 | `/session` | Estado actual + sesiones previas; abrir (restaura `cwd`) o eliminar |
 | `/history` | Turnos de la sesión actual con sus Acciones y estados |
 | `/new` | Crea sesión nueva |
-| `/config` | Configuración efectiva, `api_key` enmascarada y fuente |
+| `/config` | Ajustes de Yoke (sin credenciales ni conexión; contenido por definir) |
 | `/effort` | `none` (apagado) / `low` / `medium` / `high` |
 | `/memory` | Idea, sin datos todavía |
 | `/quit` / `/exit` | Sale guardando la sesión |
@@ -75,7 +78,9 @@ primer modelo de `/models`, y si no se puede listar queda sin modelo y avisa.
 
 - `~/.local/share/yoke/yoke.db` (o `$XDG_DATA_HOME/yoke/yoke.db`): tablas
   `config`, `providers`, `tools` y `execution_log` (auditoría de cada Acción:
-  `ok` / `error` / `rechazado`). `api_key` se guarda en texto plano local.
+  `ok` / `error` / `rechazado`). `api_key` se guarda en texto plano local y en
+  una sola tabla: `providers` si hay provider activo (`config.api_key` queda
+  vacía), si no `config`.
 - `~/.local/share/yoke/sessions/<id>.json`: `turnos`, `events`, `messages` de
   respaldo y `allowed_commands` de la sesión.
 

@@ -75,6 +75,7 @@ class MenusTest(unittest.TestCase):
         self.assertEqual(self.connection.model, "openai/gpt-oss-20b")
         config = self.store.get_config()
         self.assertEqual(config.provider, "groq")
+        self.assertEqual(config.api_key, "")
         self.assertEqual(config.model, "openai/gpt-oss-20b")
         self.assertEqual(self.session.model, "openai/gpt-oss-20b")
         self.assertIn("****1234", self.io.text())
@@ -179,16 +180,88 @@ class MenusTest(unittest.TestCase):
         self.assertIn("bash {'command': 'ls'} => rechazado", text)
         self.assertIn("respuesta: Dice hola.", text)
 
-    def test_config_masks_key_and_shows_source(self) -> None:
+    def test_config_is_yoke_only_without_credentials(self) -> None:
         self.connection.api_key = "sk-super-secreto-1234"
+        self.connection.provider = "groq"
+        self.connection.base_url = "https://api.groq.com/openai/v1"
+        self.connection.model = "m1"
         self.connection.reasoning_effort = "low"
-        self.connection.source = "env"
+        self.io.answers = ["volver"]
         dispatch(self.state, "config")
         text = self.io.text()
-        self.assertIn("****1234", text)
-        self.assertNotIn("sk-super-secreto-1234", text)
-        self.assertIn("efectiva al arrancar: env", text)
-        self.assertIn("reasoning_effort: low", text)
+        self.assertIn("Ajustes generales de Yoke", text)
+        for secret in ("sk-super-secreto-1234", "****1234", "groq", "api.groq.com", "m1"):
+            self.assertNotIn(secret, text)
+        self.assertEqual(self.io.answers, [])
+
+    def test_readonly_submenus_consume_volver(self) -> None:
+        for name in ("help", "tools", "history", "config", "memory"):
+            self.io.output.clear()
+            self.io.answers = ["volver"]
+            dispatch(self.state, name)
+            self.assertEqual(self.io.answers, [], name)
+            self.assertIn("[ volver ]", self.io.text(), name)
+
+    def test_volver_at_main_prompt_is_a_real_request(self) -> None:
+        from yoke.connection import connection_from_env
+
+        client = mock.Mock()
+        client.chat.side_effect = [
+            '{"requests":[{"text":"volver","kind":"chat"}]}',
+            "No hice nada.",
+        ]
+        _process_line(
+            self.session,
+            self.registry,
+            ScriptedGate([]),
+            client,
+            self.session_path,
+            "volver",
+            store=self.store,
+            state=self.state,
+        )
+        self.assertEqual(client.chat.call_count, 2)
+        self.assertEqual(self.session.turn, 1)
+        self.assertEqual(len(self.session.turnos), 1)
+
+    def test_command_lines_do_not_increment_turn(self) -> None:
+        self.io.answers = ["volver"]
+        dispatch(self.state, "help")
+        self.io.answers = ["automatic", "volver"]
+        dispatch(self.state, "mode")
+        self.assertEqual(self.session.turn, 0)
+        client = mock.Mock()
+        client.chat.side_effect = [
+            '{"requests":[{"text":"hola","kind":"chat"}]}',
+            "Hola.",
+        ]
+        _process_line(
+            self.session,
+            self.registry,
+            ScriptedGate([]),
+            client,
+            self.session_path,
+            "hola",
+            store=self.store,
+            state=self.state,
+        )
+        self.assertEqual(self.session.turn, 1)
+        self.assertEqual(len(self.session.turnos), 1)
+
+    def test_api_key_single_source_of_truth(self) -> None:
+        from yoke.connection import connection_from_env
+
+        self.store.save_provider(
+            Provider("groq", "https://api.groq.com/openai/v1", "k-proveedor", last_model="m1")
+        )
+        self.store.save_config(
+            Config(provider="groq", base_url="https://api.groq.com/openai/v1", model="m1", api_key="vieja")
+        )
+        self.assertEqual(connection_from_env(self.store, self.session).api_key, "k-proveedor")
+        with mock.patch.dict("os.environ", {"YOKE_API_KEY": "k-env"}):
+            self.assertEqual(connection_from_env(self.store, self.session).api_key, "k-env")
+        self.store.save_config(Config(api_key="k-directa", model="m1"))
+        self.assertEqual(connection_from_env(self.store, self.session).api_key, "k-directa")
 
     def test_effort_none_disables_and_persists(self) -> None:
         self.store.save_provider(Provider("a", "https://a/v1", "k", reasoning_effort="low"))

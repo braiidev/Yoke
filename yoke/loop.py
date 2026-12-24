@@ -330,6 +330,9 @@ def run_turn(
     user_text: str,
     store: Store | None = None,
 ) -> str:
+    # turn cuenta solo turnos usuario→modelo, alineado con len(turnos) y Event.turn.
+    # Las líneas de comando no lo incrementan; sesiones viejas no se reescriben.
+    session.turn = len(session.turnos) + 1
     session.messages.append({"role": "user", "content": user_text})
     session.log("user_message", text=user_text)
 
