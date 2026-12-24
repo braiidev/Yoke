@@ -96,6 +96,19 @@ primer modelo de `/models`, y si no se puede listar queda sin modelo y avisa.
 - **Otros endpoints OpenAI-compatible**: se gestionan desde `/provider` sin
   presets fijos (los agregás uno a uno con nombre, URL, key y effort).
 
+## Evaluación de `discover` y selector
+
+```bash
+cd ~/Dev/Yoke && python3 -m evals.discover_eval            # offline, sin red
+cd ~/Dev/Yoke && python3 -m evals.discover_eval --selector # 12 casos, reasoning_effort=low
+```
+
+`--selector` lee la key de la DB local sin imprimirla ni guardarla, compara el
+plan del Selector con la etiqueta y no ejecuta herramientas. Resultados
+medidos: `discover` `recall@1/@3/@5` = `58/83/92%` con 6 tools y `39/83/83%`
+con 14; Selector `11/12 (92%)` con catálogo completo. Por eso `discover` no
+filtra el catálogo del Selector (ver `DISCOVERY.md` §6).
+
 ## Tests
 
 ```bash

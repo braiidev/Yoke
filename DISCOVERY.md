@@ -1,7 +1,7 @@
 # Estructura — Yoke v2 (documento canónico)
 
-Estado: acordado y construido por capas hasta `v0.9.0` (correcciones mínimas, en
-verificación); documentación de la Estructura v2 desde `v0.8.0`.
+Estado: acordado y construido por capas hasta `v0.12.0` (Estructura v2 desde
+`v0.8.0`; evaluación de `discover`/selector en `v0.12.0`).
 Alcance: qué es Yoke, cómo arma el contexto, cómo decide y ejecuta, dónde vive
 el estado y qué queda pendiente. Todo lo descriptivo acá corresponde al código
 real de `yoke/`; la cola de trabajo está en `TODO.md`.
@@ -124,6 +124,20 @@ el Selector elige una 7ª devuelve `ToolError("Herramienta no implementada:
 
 `/discover` hace búsqueda léxica con puntaje sobre nombre, descripción, `tags` y
 `parameters`; `/tools` lista todo sin filtro. Ninguno ejecuta nada.
+
+**Evaluación (`evals/discover_eval.py`, `v0.12.0`):** fixture etiquetado de 20
+casos, `recall@k` de `discover` sobre catálogo de 6 (bootstrap) y de 14 (6 + 8
+distractores declarativos) — `6 tools`: `@1 58% / @3 83% / @5 92%`;
+`14 tools`: `@1 39% / @3 83% / @5 83%`. Lote acotado del Selector con
+`reasoning_effort=low` sobre 12 casos: **11/12 (92%)** con catálogo completo
+(único miss: pidió el clima con 14 tools y eligió `http_get` en vez de
+`unsupported`). Decisión con datos: **no filtrar el catálogo del Selector con
+`discover` ni activar selector adaptativo**; un shortlist de `k=3` perdería 17%
+de los aciertos y `k=1` hasta 61% con 14 tools. El umbral para reconsiderar un
+shortlist adaptativo es `recall@k ≥ 90%` sobre el fixture del catálogo activo;
+si el catálogo supera ~15 tools se re-evalúa con el mismo fixture ampliado.
+`discover` queda como búsqueda informativa de `/discover`, no como puerta del
+Selector.
 
 ## 7. Puerta humana y vista en vivo
 
@@ -257,8 +271,10 @@ Fallback al activar provider: `last_model` del provider → primer modelo de
   `9a5fcb855e84`: clasificación del código de retorno de `bash`, submenús que
   consumen `volver`, limpieza de ANSI, `session.turn` por turno del modelo y
   key única en `providers`/`config`. La confirmación sigue en texto hasta v3.
-- Evaluación de `discover`/selector (`v0.12.0`), validación de argumentos
-  (`v0.13.0`) y planes degradados (`v0.14.0`) siguen en la cola.
+- `v0.12.0`: evaluación offline y acotada con modelo; `discover` no se usa como
+  puerta del Selector (ver §6).
+- Validación de argumentos (`v0.13.0`) y planes degradados (`v0.14.0`) siguen
+  en la cola.
 
 ## 11. Método y nombres
 
