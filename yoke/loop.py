@@ -42,6 +42,14 @@ class PlanError(Exception):
     pass
 
 
+def emit(view, text: str = "", style: str = "") -> None:
+    """Escribe en la vista inyectada; sin vista, igual que `print` (modo plano)."""
+    if view is None:
+        print(text)
+    else:
+        view.live(text, style)
+
+
 @dataclass(frozen=True)
 class Request:
     text: str
@@ -303,6 +311,7 @@ def run_tool(
     name: str,
     args: dict,
     store: Store | None = None,
+    view=None,
 ) -> Accion:
     manifest = registry.get(name)
     if manifest is None:
@@ -313,7 +322,7 @@ def run_tool(
             error=f"Herramienta inexistente: {name}.",
             estado="error",
         )
-        print(f"  [ERROR] {name}: {accion.error}")
+        emit(view, f"  [ERROR] {name}: {accion.error}", "error")
         if store is not None:
             store.log_execution(
                 session.id, time.time(), name, args, accion.error or "", "error"
@@ -339,8 +348,8 @@ def run_tool(
         risk=manifest.risk.value,
     )
 
-    print()
-    print(f"  [RUN] {format_action(name, args)}")
+    emit(view)
+    emit(view, f"  [RUN] {format_action(name, args)}", "run")
 
     if needs_approval(session.mode, manifest) and not is_preapproved_always(
         session, name, args
@@ -355,7 +364,7 @@ def run_tool(
                 error="Rechazado por el humano.",
                 estado="rechazado",
             )
-            print(f"  [CANCEL] {format_action(name, args)}")
+            emit(view, f"  [CANCEL] {format_action(name, args)}", "cancel")
             if store is not None:
                 store.log_execution(
                     session.id,
@@ -374,7 +383,7 @@ def run_tool(
     except ToolError as exc:
         session.log("error", tool=name, message=str(exc))
         accion = Accion(tool=name, arguments=args, error=str(exc), estado="error")
-        print(f"  [ERROR] {accion.error}")
+        emit(view, f"  [ERROR] {accion.error}", "error")
         if store is not None:
             store.log_execution(
                 session.id, time.time(), name, args, accion.error or "", "error"
@@ -384,7 +393,7 @@ def run_tool(
     session.log("execution", tool=name, status="ok")
     session.log("result", tool=name, output=output[:2000])
     accion = Accion(tool=name, arguments=args, resultado=output, estado="ok")
-    print(f"  [OK]  {format_result(accion)}")
+    emit(view, f"  [OK]  {format_result(accion)}", "ok")
     if store is not None:
         store.log_execution(session.id, time.time(), name, args, output, "ok")
     return accion
@@ -405,6 +414,7 @@ def run_turn(
     client,
     user_text: str,
     store: Store | None = None,
+    view=None,
 ) -> str:
     previous = session.turnos[-1] if session.turnos else None
     selector_messages = [
@@ -419,7 +429,7 @@ def run_turn(
         validate_plan(requests, registry)
     except PlanError as exc:
         # Sin mutar session: un plan inválido no persiste user_message ni eventos.
-        print(f"  [DEGRADADO] plan inválido: {exc}")
+        emit(view, f"  [DEGRADADO] plan inválido: {exc}", "degraded")
         raise InvalidPlanError(str(exc)) from exc
 
     # Plan degradado: ninguna petición del plan tiene una herramienta ejecutable.
@@ -458,7 +468,7 @@ def run_turn(
     )
     if degradacion:
         session.log("degraded_plan", motivo=degradacion, detalle=detalle)
-        print(f"  [DEGRADADO] {degradacion}: {detalle}")
+        emit(view, f"  [DEGRADADO] {degradacion}: {detalle}", "degraded")
         if store is not None:
             store.log_execution(
                 session.id, time.time(), tool_audit, {}, detalle, "degradado"
@@ -487,6 +497,7 @@ def run_turn(
             request.tool or "",
             request.arguments,
             store=store,
+            view=view,
         )
         turno.acciones.append(accion)
         outcome = {

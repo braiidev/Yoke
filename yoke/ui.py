@@ -1,0 +1,1112 @@
+"""Vistas de Yoke (v3): plano y TUI curses sobre la misma lógica.
+
+Ninguna vista decide nada: traducen texto/estado a pantalla y teclas a la
+misma entrada que antes producía ``print``/``input``. El modo plano es la
+referencia de igualdad (salida byte a byte respecto a v2) y el fallback sin
+TTY, ``NO_COLOR``, ``YOKE_UI=plain`` o terminal chica.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+import textwrap
+from dataclasses import dataclass
+
+from . import __version__, menus
+from .menus import MenuIO
+from .models import Proposal
+
+try:
+    import curses
+except ImportError:  # pragma: no cover - Windows sin curses
+    curses = None  # type: ignore[assignment]
+
+COMMANDS = tuple("/" + name for name in sorted((*menus.MENUS, "quit", "exit")))
+_OPTION_RE = re.compile(r"^\s*(\*| ) \[\s+(\d+)\s+\] (.+)$")
+_LIST_RE = re.compile(r"^\s*(\*| ) \[(\d+)\] (.+)$")
+_PROVIDER_RE = re.compile(r"^    (\*| ) (\S+)\s+(\S+)")
+_TITLE_RE = re.compile(r"^\s*-- (.+) --\s*$")
+_BACK_RE = re.compile(r"^\s*\[\s*volver\s*\]\s*$")
+_RESULT_RE = re.compile(r"^\s*-\s+\S+")
+_DEGRADADO_RE = re.compile(r"^\s*\[DEGRADADO\]")
+_PICK_RE = re.compile(r"^\s*(nombre o número|número o id)")
+
+MAX_SUGGESTIONS = 5
+SHORTCUTS = (
+    ("Zonas", "Status · Z1 transcripción · Z2 dinámica (menú/botones/popup/modal) · Z3 prompt"),
+    ("Global", "Esc cancela/vuelve · Enter confirma/envía · ↑↓ selecciona · 1-9 elige"),
+    ("Z3 prompt", "> mensaje · opción ▸ menú · texto:/número: campos · ↑↓ historial"),
+    ("Z2 botones", "↑↓ filas · ←→ botones · Tab lista/botones · Enter elige · ? atajos"),
+    ("Ventanita /", "↑↓/RePg eligen · Enter escribe y envía · Tab solo escribe · Esc cierra"),
+    ("Atajos", "c crear/agregar · e editar fila · D eliminar fila · Ctrl+D sale"),
+    ("Confirmar", "D: Enter confirma, otra tecla cancela · Riesgo: ←→ o/a/c + Enter"),
+)
+
+
+def prompt_role(prompt: str, menu: bool = False) -> str:
+    """Rol de Zona 3: `prompt` principal, `menu` de opciones, `field`/`pick` de carga."""
+    if menu or is_menu_prompt(prompt):
+        return "menu"
+    if is_pick_prompt(prompt):
+        return "pick"
+    return "field" if prompt.strip() != ">" else "prompt"
+
+
+def prompt_label(role: str, unicode_ok: bool = True) -> str:
+    """Rotulación de Zona 3 según el rol activo."""
+    if role == "menu":
+        return "opción ▸ " if unicode_ok else "opcion > "
+    if role == "pick":
+        return "número: " if unicode_ok else "numero: "
+    if role == "field":
+        return "texto: "
+    return "> "
+
+
+def prompt_hint(role: str, unicode_ok: bool = True) -> str:
+    """Línea de ayuda fija de Zona 3."""
+    hints = {
+        "prompt": "↑↓ historial · Tab completa /comandos · ? atajos · Ctrl+D sale",
+        "menu": "↑↓ filas y [ volver ] · ←→ botones · Tab lista/botones · c/e/D · ? atajos · esc volver",
+        "pick": "↑↓ fila · 1-9 elige · Enter confirma · Esc cancela",
+        "field": "Enter confirma · Esc cancela · Ctrl+U limpia",
+    }
+    text = hints[role]
+    return text if unicode_ok else text.replace("↑↓", "arriba/abajo").replace("←→", "izq/der").replace("·", "|")
+
+
+class TooSmall(Exception):
+    """La terminal se achicó por debajo del mínimo de la TUI."""
+
+
+def completions(prefix: str) -> list[str]:
+    """Comandos disponibles que empiezan con `prefix` (sin inventar argumentos)."""
+    key = prefix.strip().lower()
+    return [name for name in COMMANDS if name.startswith(key)]
+
+
+def apply_completion(text: str, step: int = 0) -> tuple[str, list[str]]:
+    """Aplica Tab sobre `text`; `step` cuenta Tabs consecutivos sin editar.
+
+    Con un único candidato completa directo. Con varios, el primer Tab completa
+    el prefijo común (o el primer candidato si ya está completo) y los
+    siguientes ciclan. Nunca agrega argumentos.
+    """
+    if not text.startswith("/"):
+        return text, []
+    matches = completions(text)
+    if not matches:
+        return text, []
+    if len(matches) == 1:
+        return matches[0], matches
+    if step <= 0:
+        return os.path.commonprefix(matches), matches
+    return matches[(step - 1) % len(matches)], matches
+
+
+def menu_options(panel: list[str]) -> list[tuple[int, str, bool]]:
+    """Extrae `(número, etiqueta, marcada)` de las opciones `[ n ]` del submenú."""
+    options: list[tuple[int, str, bool]] = []
+    for line in panel:
+        match = _OPTION_RE.match(line)
+        if match:
+            options.append((int(match.group(2)), match.group(3), match.group(1) == "*"))
+    return options
+
+
+def list_options(panel: list[str]) -> list[tuple[str, str, bool]]:
+    """Extrae `(número, etiqueta, marcada)` de la lista numerada `[n]` del submenú.
+
+    En `/provider` la lista no lleva `[n]`: se numeran las filas en orden para
+    que las flechas y el preseleccionado funcionen igual.
+    """
+    items: list[tuple[str, str, bool]] = []
+    for line in panel:
+        if _BACK_RE.match(line):
+            break
+        match = _LIST_RE.match(line)
+        if match:
+            items.append((match.group(2), match.group(3), match.group(1) == "*"))
+    if items:
+        return items
+    for line in panel:
+        if _BACK_RE.match(line):
+            break
+        match = _PROVIDER_RE.match(line)
+        if match:
+            items.append((str(len(items) + 1), match.group(2), match.group(1) == "*"))
+    return items
+
+
+def panel_title(panel: list[str]) -> str:
+    for line in panel:
+        match = _TITLE_RE.match(line)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
+def suggestion_page(items: list[str], cursor: int, size: int = MAX_SUGGESTIONS) -> tuple[int, int]:
+    """Ventana visible de sugerencias: `(inicio, fin)` para un cursor dado."""
+    if not items:
+        return 0, 0
+    size = max(1, size)
+    start = max(0, min(cursor - size + 1, len(items) - size))
+    return start, min(len(items), start + size)
+
+
+def has_back(panel: list[str]) -> bool:
+    return any(_BACK_RE.match(line) for line in panel)
+
+
+def is_menu_prompt(prompt: str) -> bool:
+    """True para el prompt de opciones de `_menu` (`  > `), no para `> ` principal."""
+    return prompt.startswith(" ") and prompt.strip() == ">"
+
+
+def is_pick_prompt(prompt: str) -> bool:
+    """True si el prompt pide `nombre o número` / `número o id` de una lista."""
+    return bool(_PICK_RE.match(prompt))
+
+
+def action_for_title(labels: list[str]) -> str | None:
+    """Acción por defecto al elegir una fila de la lista con Enter."""
+    for action in ("abrir", "seleccionar"):
+        if action in labels:
+            return action
+    return None
+
+
+def shortcut_answer(
+    key: str, labels: list[str], marker: str | None
+) -> tuple[str, str | None] | None:
+    """Traduce un atajo de una tecla a `(respuesta, preseleccionado)` para `_menu`."""
+    if key == "c":
+        for action in ("agregar", "crear"):
+            if action in labels:
+                return action, None
+    if marker and key == "e" and "editar" in labels:
+        return "editar", marker
+    return None
+
+
+def cartel_decision(key: object) -> str | None:
+    """Confirmación del cartel de `D`: Enter confirma, cualquier otra tecla cancela."""
+    if curses is not None and key == curses.KEY_RESIZE:
+        return None
+    if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER):
+        return "confirm"
+    return "cancel"
+
+
+def status_style(text: str) -> str:
+    """Estilo de una línea de la vista en vivo, por su marcador."""
+    stripped = text.lstrip()
+    if stripped.startswith("[RUN]"):
+        return "run"
+    if stripped.startswith("[OK]"):
+        return "ok"
+    if stripped.startswith("[ERROR]"):
+        return "error"
+    if stripped.startswith("[CANCEL]"):
+        return "cancel"
+    if _DEGRADADO_RE.match(stripped):
+        return "degraded"
+    return ""
+
+
+def overlay_decision(key: object, index: int) -> tuple[str | None, int]:
+    """Traduce una tecla del overlay de confirmación; no toca la puerta."""
+    if key in ("o", "O"):
+        return "once", index
+    if key in ("a", "A"):
+        return "always", index
+    if key in ("c", "C"):
+        return "cancel", index
+    if key in ("\x1b", "\x03"):
+        return "cancel", index
+    if key in ("\n", "\r", "enter") or (curses is not None and key == curses.KEY_ENTER):
+        return ("once", "always", "cancel")[index], index
+    if curses is not None:
+        if key == curses.KEY_LEFT:
+            return None, (index - 1) % 3
+        if key == curses.KEY_RIGHT:
+            return None, (index + 1) % 3
+        if key == curses.KEY_RESIZE:
+            return None, index
+    if key in ("left", "right"):
+        step = -1 if key == "left" else 1
+        return None, (index + step) % 3
+    return None, index
+
+
+@dataclass
+class _LineEdit:
+    buffer: str = ""
+    cursor: int = 0
+    history: int | None = None
+    draft: str = ""
+    completion_base: str = ""
+
+
+def edit_key(key: object, edit: _LineEdit, history: list[str]) -> bool:
+    """Aplica una tecla de edición al buffer. Devuelve False si no la consumió."""
+    if curses is not None:
+        if key == curses.KEY_LEFT:
+            edit.cursor = max(0, edit.cursor - 1)
+            return True
+        if key == curses.KEY_RIGHT:
+            edit.cursor = min(len(edit.buffer), edit.cursor + 1)
+            return True
+        if key == curses.KEY_HOME or key == "\x01":
+            edit.cursor = 0
+            return True
+        if key == curses.KEY_END or key == "\x05":
+            edit.cursor = len(edit.buffer)
+            return True
+        if key == curses.KEY_BACKSPACE or key == "\x7f" or key == "\x08":
+            if edit.cursor > 0:
+                edit.buffer = edit.buffer[: edit.cursor - 1] + edit.buffer[edit.cursor :]
+                edit.cursor -= 1
+            return True
+        if key == curses.KEY_DC:
+            if edit.cursor < len(edit.buffer):
+                edit.buffer = edit.buffer[: edit.cursor] + edit.buffer[edit.cursor + 1 :]
+            return True
+        if key == curses.KEY_UP or key == curses.KEY_DOWN:
+            if not history:
+                return True
+            if edit.history is None:
+                edit.draft = edit.buffer
+                edit.history = len(history) - 1 if key == curses.KEY_UP else 0
+            else:
+                step = -1 if key == curses.KEY_UP else 1
+                edit.history = max(0, min(len(history) - 1, edit.history + step))
+            edit.buffer = history[edit.history]
+            edit.cursor = len(edit.buffer)
+            return True
+    if key == "\x15":  # Ctrl+U
+        edit.buffer = ""
+        edit.cursor = 0
+        return True
+    if isinstance(key, str) and key.isprintable():
+        edit.buffer = edit.buffer[: edit.cursor] + key + edit.buffer[edit.cursor :]
+        edit.cursor += 1
+        return True
+    return False
+
+
+def should_use_tui() -> bool:
+    """Solo TUI con TTY interactivo, TERM útil, sin «plain» y pantalla mínima."""
+    if curses is None:
+        return False
+    if os.environ.get("YOKE_UI", "").lower() == "plain":
+        return False
+    if os.environ.get("TERM", "") in ("", "dumb"):
+        return False
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    try:
+        screen = curses.initscr()
+        try:
+            lines, cols = screen.getmaxyx()
+        finally:
+            curses.endwin()
+    except Exception:
+        return False
+    return lines >= 12 and cols >= 60
+
+
+def run_tui(fn):
+    """Ejecuta `fn(CursesView)` en un terminal curses; devuelve su resultado.
+
+    Si la terminal se achica por debajo del mínimo, limpia y devuelve None para
+    que el llamador reanude en modo plano con el mismo estado.
+    """
+    if curses is None:
+        return None
+    if hasattr(curses, "set_escdelay"):
+        curses.set_escdelay(25)  # Esc no espera 1s ni se come la tecla siguiente
+    try:
+        return curses.wrapper(lambda stdscr: fn(CursesView(stdscr)))
+    except TooSmall:
+        return None
+
+
+class PlainView(MenuIO):
+    """Modo plano: salida textual idéntica a v2, sin ANSI."""
+
+    def live(self, text: str = "", style: str = "") -> None:
+        print(text)
+
+    def banner(self, lines: list[str]) -> None:
+        for line in lines:
+            print(line)
+
+    def read_line(self, prompt: str = "> ") -> str:
+        return input(prompt)
+
+    def confirm(self, proposal: Proposal) -> str:
+        print()
+        print("  [!] riesgo alto - confirmar ejecución")
+        print(f"      cwd: {proposal.cwd}")
+        print()
+        print("      [ once ]  [ always ]  [ cancel ]")
+        print()
+        try:
+            answer = input("  > ").strip().lower()
+        except EOFError:
+            return "cancel"
+        if answer in {"always", "a", "siempre"}:
+            return "always"
+        if answer in {"once", "o", "una", "s", "si", "sí", "y", "yes"}:
+            return "once"
+        return "cancel"
+
+    def set_status(self, **_kwargs) -> None:
+        pass
+
+    def refresh(self) -> None:
+        pass
+
+
+class CursesView(MenuIO):
+    """TUI de 4 zonas: Status, Z1 transcripción, Z2 dinámica y Z3 prompt.
+
+    Status (2 filas + separador) y Z3 (prompt rotulado + ayuda) son fijas. Z2,
+    entre Z1 y Z3, es la única que crece o se achica con su contenido: panel y
+    botones CRUD, ventanita de `/comandos`, cartel de eliminar, modal de riesgo
+    y panel de atajos. Z3 jamás se reutiliza para elegir opciones; los campos
+    de carga se rotulan `texto:` / `número:`. Todo se traduce a la misma
+    entrada textual que recibía `input`, sin tocar lógica ni modo plano.
+    """
+
+    def __init__(self, stdscr) -> None:
+        self._stdscr = stdscr
+        stdscr.keypad(True)
+        if curses is not None:
+            try:
+                curses.curs_set(0)  # sin cursor de bloque en ninguna zona ni modal
+            except curses.error:
+                pass
+        self._unicode = self._detect_unicode()
+        self._colors = False
+        self._pairs: dict[str, int] = {}
+        if curses is not None and not os.environ.get("NO_COLOR"):
+            try:
+                if curses.has_colors():
+                    curses.start_color()
+                    curses.use_default_colors()
+                    self._init_colors()
+                    self._colors = True
+            except curses.error:
+                self._colors = False
+        self.transcript: list[tuple[str, str]] = []
+        self.panel: list[str] = []
+        self.history: list[str] = []
+        self._ask_history: list[str] = []
+        self._scroll = 0
+        self._suggest_cursor = 0
+        self._suggest_dismissed = False
+        self._list_cursor = 0
+        self._menu_cursor = 0
+        self._panel_scroll = 0
+        self._nav_block = "list"
+        self._active_list: str | None = None
+        self._active_option: int | None = None
+        self._active_back = False
+        self._close_after: str | None = None
+        self._last_ok: str | None = None
+        self._completion_step = 0
+        self._preselect: str | None = None
+        self._auto_confirm_delete = False
+        self._delete_cartel: tuple[str, str, str] | None = None
+        self._help_open = False
+        self._help_scroll = 0
+        self._prev_title = ""
+        self._role = "prompt"
+        self._panel_hidden = False
+        self._should_follow = False
+        self.status: dict[str, str] = {}
+        self._overlay: tuple[Proposal, int] | None = None
+
+    def _detect_unicode(self) -> bool:
+        try:
+            encoding = (getattr(self._stdscr, "encoding", "") or "").lower()
+            return "utf" in encoding or "unicode" in encoding
+        except Exception:
+            return False
+
+    def _init_colors(self) -> None:
+        palette = {
+            "ok": curses.COLOR_GREEN,
+            "error": curses.COLOR_RED,
+            "cancel": curses.COLOR_YELLOW,
+            "degraded": curses.COLOR_MAGENTA,
+            "run": curses.COLOR_CYAN,
+            "muted": curses.COLOR_BLUE,
+        }
+        for index, (name, color) in enumerate(palette.items(), 1):
+            try:
+                curses.init_pair(index, color, -1)
+                self._pairs[name] = curses.color_pair(index)
+            except curses.error:
+                pass
+
+    def _attr(self, style: str, bold: bool = False) -> int:
+        if curses is None:
+            return 0
+        attr = self._pairs.get(style, 0) if self._colors else 0
+        if bold:
+            attr |= curses.A_BOLD
+        return attr
+
+    def _cursor(self) -> str:
+        return "▸" if self._unicode else ">"
+
+    def _hint(self, text: str) -> str:
+        return text if self._unicode else text.replace("↑↓", "arriba/abajo").replace("·", "|")
+
+    def _put(self, y: int, x: int, text: str, attr: int = 0) -> None:
+        lines, cols = self._stdscr.getmaxyx()
+        if y < 0 or y >= lines or x < 0 or x >= cols:
+            return
+        if not text:
+            return
+        try:
+            self._stdscr.addstr(y, x, text[: cols - x - 1], attr)
+        except (curses.error, UnicodeEncodeError):
+            pass
+
+    def _hline(self, y: int) -> None:
+        lines, cols = self._stdscr.getmaxyx()
+        if y < 0 or y >= lines or curses is None:
+            return
+        try:
+            self._stdscr.hline(y, 0, getattr(curses, "ACS_HLINE", 45), max(0, cols - 1))
+        except curses.error:
+            self._put(y, 0, "-" * max(0, cols - 1))
+
+    def _transcript_rows(self, cols: int) -> list[tuple[str, str]]:
+        width = max(1, cols - 2)
+        rows: list[tuple[str, str]] = []
+        for text, style in self.transcript:
+            if not text:
+                rows.append(("", style))
+                continue
+            wrapped = textwrap.wrap(
+                text, width=width, replace_whitespace=False, drop_whitespace=False
+            ) or [""]
+            for index, part in enumerate(wrapped):
+                rows.append((part if index == 0 else "  " + part.lstrip(), style))
+        return rows
+
+    def _panel_rows(self, cols: int) -> list[tuple[str, str, bool]]:
+        """Una fila por línea del panel, truncada al ancho (sin envolver)."""
+        width = max(1, cols - 4)
+        ellipsis = "…" if self._unicode else ">"
+        rows: list[tuple[str, str, bool]] = []
+        for line in self.panel:
+            option = _OPTION_RE.match(line)
+            listed = _LIST_RE.match(line)
+            back = _BACK_RE.match(line)
+            number = option.group(2) if option else (listed.group(2) if listed else None)
+            selected = (
+                (option is not None and self._active_option is not None and number == str(self._active_option))
+                or (listed is not None and self._active_list is not None and number == self._active_list)
+                or (back is not None and self._active_back)
+            )
+            style = "ok" if line.lstrip().startswith("* [OK]") else ""
+            text = line
+            if len(text) > width:
+                text = text[: width - 1] + ellipsis
+            if selected and text:
+                text = self._cursor() + text[1:]
+            rows.append((text, style, selected))
+        return rows
+
+    def _max_zone2(self, lines: int) -> int:
+        """Alto máximo de Zona 2: reserva estado, separadores y ≥1 fila de Zona 1."""
+        return max(1, lines - 8)
+
+    def _follow_cursor(self, rows: list[tuple[str, str, bool]], capacity: int) -> None:
+        """Ajusta `_panel_scroll` (fila superior) para que `▸` quede a la vista."""
+        if capacity <= 0:
+            return
+        selected = next((index for index, (_, _, flag) in enumerate(rows) if flag), None)
+        hidden = max(0, len(rows) - capacity)
+        if selected is None:
+            self._panel_scroll = hidden  # sin fila activa, mostrar el final del panel
+            return
+        start = max(0, min(self._panel_scroll, hidden))
+        if selected < start:
+            self._panel_scroll = selected
+        elif selected >= start + capacity:
+            self._panel_scroll = max(0, selected - capacity + 1)
+
+    def _button_line(self, options: list[tuple[int, str, bool]]) -> str:
+        """Botones CRUD navegables de Zona 2, sincronizados con `_menu_cursor`."""
+        items = [(str(number), label.lower()) for number, label, _ in options] + [("", "volver")]
+        active = self._menu_cursor if self._nav_block == "options" else None
+        parts: list[str] = []
+        for index, (number, label) in enumerate(items):
+            is_on = active == index
+            if is_on:
+                prefix = f"{self._cursor()} {number} " if number else self._cursor()
+                parts.append(f"[{prefix}{label}]")
+            elif number:
+                parts.append(f"[{number} {label}]")
+            else:
+                parts.append("[ volver ]")
+        return "  " + "  ".join(parts)
+
+    def _zone2_plan(
+        self, cols: int, edit: _LineEdit | None, matches: list[str]
+    ) -> tuple[int, str, object]:
+        """Contenido dinámico de Zona 2: `(alto, tipo, payload)`.
+
+        El alto lo decide el contenido (nunca un valor fijo); Zona 1 recibe el
+        espacio restante y Zona 3 permanece anclada al pie.
+        """
+        max_h = self._max_zone2(self._stdscr.getmaxyx()[0])
+        if self._help_open:
+            capacity = max(1, max_h - 3)
+            start = max(0, min(self._help_scroll, max(0, len(SHORTCUTS) - capacity)))
+            rows = [(" atajos · ↑↓ desplazar · otra tecla cierra", "muted")]
+            rows.extend((f" {name:<14} {description}", "") for name, description in SHORTCUTS[start : start + capacity])
+            return min(len(rows) + 2, max_h), "box", (rows, min(cols - 6, 96))
+        if self._delete_cartel is not None:
+            title, label, _ = self._delete_cartel
+            width = min(cols - 6, 68)
+            rows = [
+                (" [!] eliminar", "cancel"),
+                (f" {title}: {label}"[: width - 4], ""),
+                (" Enter confirma · cualquier otra tecla cancela", "muted"),
+            ]
+            return min(len(rows) + 2, max_h), "box", (rows, width)
+        if self._overlay is not None:
+            return min(7, max_h), "overlay", self._overlay[1]
+        if matches and edit and edit.buffer.startswith("/"):
+            capacity = max(1, max_h - 3)
+            size = min(MAX_SUGGESTIONS, capacity)
+            start, end = suggestion_page(matches, self._suggest_cursor, size)
+            visible = matches[start:end]
+            rows = [
+                (self._hint(f" comandos {start + 1}-{end}/{len(matches)} · ↑↓ elegir · Enter enviar"), "muted")
+            ]
+            for offset, name in enumerate(visible):
+                mark = self._cursor() if start + offset == self._suggest_cursor else " "
+                rows.append((f" {mark} {name}", "ok" if start + offset == self._suggest_cursor else ""))
+            return min(len(rows) + 2, max_h), "box", (rows, min(cols - 4, 62))
+        if self.panel and not self._panel_hidden:
+            rows = self._panel_rows(cols)
+            options = menu_options(self.panel)
+            buttons = self._button_line(options) if options else ""
+            panel_capacity = min(len(rows), max(1, max_h - (1 if buttons else 0)))
+            if self._should_follow:
+                self._follow_cursor(rows, panel_capacity)
+                self._should_follow = False
+            hidden = max(0, len(rows) - panel_capacity)
+            start = max(0, min(self._panel_scroll, hidden))
+            visible_rows = rows[start : start + panel_capacity]
+            height = panel_capacity + (1 if buttons else 0)
+            return height, "panel", (visible_rows, buttons, hidden)
+        return 0, "none", None
+
+    def _layout(
+        self, edit: _LineEdit | None = None, matches: list[str] | None = None
+    ) -> tuple[int, int, int, int, int, str, object]:
+        """`(z1_top, z1_height, z2_top, z2_height, z3_top, kind, payload)`."""
+        lines, cols = self._stdscr.getmaxyx()
+        if lines < 12 or cols < 60:
+            raise TooSmall
+        z3_top = lines - 3
+        z2_height, kind, payload = self._zone2_plan(cols, edit, matches or [])
+        z2_top = z3_top - z2_height
+        # Separador Z1/Z2 en z2_top - 1; Zona 1 ocupa 3..z2_top - 2.
+        return 3, max(1, z2_top - 4), z2_top, z2_height, z3_top, kind, payload
+
+    def _draw_status(self, cols: int) -> None:
+        status = self.status
+        self._put(
+            0,
+            0,
+            (
+                f"Yoke {__version__} | sesión: {status.get('session', '?')} | "
+                f"modo: {status.get('mode', '?')} | "
+                f"provider: {status.get('provider', '?')} | "
+                f"modelo: {status.get('model', '?')}"
+            ),
+            self._attr("muted", bold=True),
+        )
+        self._put(
+            1,
+            0,
+            (
+                f"cwd: {status.get('cwd', '?')} | "
+                f"turnos: {status.get('turnos', '0')} | "
+                f"herramientas: {status.get('herramientas', '0')}"
+            ),
+            self._attr("muted"),
+        )
+        self._hline(2)
+
+    def _draw_transcript(self, top: int, height: int, cols: int) -> None:
+        rows = self._transcript_rows(cols)
+        max_scroll = max(0, len(rows) - height)
+        offset = max(0, min(self._scroll, max_scroll))
+        start = len(rows) - height - offset
+        visible = rows[max(0, start) : max(0, start) + height]
+        for index, (text, style) in enumerate(visible):
+            y = top + index
+            if y < top + height:
+                self._put(y, 0, " " * (cols - 1))
+                self._put(y, 1, text, self._attr(style))
+
+    def _draw_prompt(
+        self, z3_top: int, lines: int, cols: int, edit: _LineEdit | None,
+        matches: list[str], in_menu: bool, hidden: int = 0,
+    ) -> None:
+        """Zona 3: siempre prompt rotulado + ayuda, en las últimas dos filas."""
+        role = "menu" if in_menu else self._role
+        label = prompt_label(role, self._unicode)
+        self._put(lines - 2, 0, label + (edit.buffer if edit else ""), self._attr(""))
+        if matches and edit and edit.buffer.startswith("/"):
+            hint = "↑↓/RePg elegir · Enter enviar · Tab completar · Esc cerrar"
+        elif role == "menu":
+            hint = prompt_hint("menu", self._unicode)
+            if hidden:
+                hint += f" · RePg/ReAv panel ({hidden} filas)"
+        else:
+            hint = prompt_hint(role, self._unicode)
+        self._put(lines - 1, 0, self._hint(hint), self._attr("muted"))
+
+    def _draw_zone2(
+        self, z2_top: int, cols: int, kind: str, payload: object, hidden: int = 0
+    ) -> None:
+        if kind == "box":
+            rows, width = payload  # type: ignore[misc]
+            left = max(1, (cols - width) // 2)
+            self._draw_box(z2_top, left, width, rows)
+        elif kind == "overlay":
+            self._draw_overlay(z2_top, cols, payload)  # type: ignore[arg-type]
+        elif kind == "panel":
+            visible_rows, buttons, hidden = payload  # type: ignore[misc]
+            for index, (text, style, selected) in enumerate(visible_rows):
+                attr = self._attr("muted" if selected else style, bold=selected)
+                if selected and curses is not None:
+                    attr |= curses.A_REVERSE
+                self._put(z2_top + index, 0, " " * (cols - 1))
+                self._put(z2_top + index, 1, text, attr)
+            if buttons:
+                self._put(z2_top + len(visible_rows), 0, " " * (cols - 1))
+                self._put(z2_top + len(visible_rows), 1, buttons, self._attr("muted", bold=True))
+
+    def _draw_box(self, top: int, left: int, width: int, rows: list[tuple[str, str]]) -> None:
+        if curses is None:
+            return
+        h = "─" if self._unicode else "-"
+        v = "│" if self._unicode else "|"
+        tl, tr = ("┌", "┐") if self._unicode else ("+", "+")
+        bl, br = ("└", "┘") if self._unicode else ("+", "+")
+        inner = max(1, width - 2)
+        self._put(top, left, tl + h * (width - 2) + tr, self._attr("muted"))
+        for index, (text, style) in enumerate(rows):
+            self._put(
+                top + 1 + index,
+                left,
+                v + text[:inner].ljust(inner) + v,
+                self._attr(style, bold=style == "cancel"),
+            )
+        self._put(top + len(rows) + 1, left, bl + h * (width - 2) + br, self._attr("muted"))
+
+    def render(self, edit: _LineEdit | None = None, matches: list[str] | None = None,
+               in_menu: bool = False) -> None:
+        lines, cols = self._stdscr.getmaxyx()
+        z1_top, z1_height, z2_top, z2_height, z3_top, kind, payload = self._layout(edit, matches)
+        hidden = payload[2] if kind == "panel" else 0  # type: ignore[index]
+        self._stdscr.erase()
+        self._draw_status(cols)
+        self._draw_transcript(z1_top, z1_height, cols)
+        if z2_height:
+            self._hline(z2_top - 1)
+            self._draw_zone2(z2_top, cols, kind, payload, hidden)
+        self._hline(z3_top)
+        self._draw_prompt(z3_top, lines, cols, edit, matches or [], in_menu, hidden)
+        self._stdscr.refresh()
+
+    def _draw_overlay(self, top: int, cols: int, index: int) -> None:
+        proposal = self._overlay[0] if self._overlay else None
+        if proposal is None or curses is None:
+            return
+        from .loop import format_action
+
+        box_w = min(cols - 6, 76)
+        left = max(1, (cols - box_w) // 2)
+        labels = ("once", "always", "cancel")
+        highlighted = "  ".join(
+            (self._cursor() if pos == index else " ") + f"[ {label[0]} ] {label}"
+            for pos, label in enumerate(labels)
+        )
+        self._draw_box(
+            top,
+            left,
+            box_w,
+            [
+                (f"[RUN] {format_action(proposal.tool, proposal.arguments)}", ""),
+                (f"risk: {proposal.risk.value.upper()} | cwd: {proposal.cwd}", "cancel"),
+                ("", ""),
+                (highlighted, ""),
+                ("o/a/c o ←→ + enter | esc = cancel", "muted"),
+            ],
+        )
+
+    def _read_key(self) -> object:
+        try:
+            key = self._stdscr.get_wch()
+        except curses.error:
+            return curses.KEY_RESIZE if curses is not None else None
+        if key == "\x1b" and curses is not None:
+            # Algunos terminales envían CSI (\x1b[B) aunque smkx pida \x1bOB.
+            self._stdscr.timeout(30)
+            seq = ""
+            try:
+                first = self._stdscr.get_wch()
+                if first in ("[", "O"):
+                    seq = str(first)
+                    while len(seq) < 4:
+                        ch = self._stdscr.get_wch()
+                        if not isinstance(ch, str):
+                            break
+                        seq += ch
+                        if ch.isalpha() or ch == "~":
+                            break
+            except curses.error:
+                seq = ""
+            finally:
+                self._stdscr.timeout(-1)
+            table = {
+                "[A": curses.KEY_UP, "OA": curses.KEY_UP,
+                "[B": curses.KEY_DOWN, "OB": curses.KEY_DOWN,
+                "[C": curses.KEY_RIGHT, "OC": curses.KEY_RIGHT,
+                "[D": curses.KEY_LEFT, "OD": curses.KEY_LEFT,
+                "[H": curses.KEY_HOME, "OH": curses.KEY_HOME,
+                "[F": curses.KEY_END, "OF": curses.KEY_END,
+                "[3~": curses.KEY_DC, "[5~": curses.KEY_PPAGE, "[6~": curses.KEY_NPAGE,
+            }
+            if seq in table:
+                return table[seq]
+        return key
+
+    def _add_history(self, history: list[str], text: str) -> None:
+        if not history or history[-1] != text:
+            history.append(text)
+
+    def _arm_close_after(self, title: str | None = None) -> None:
+        """Cierra el submenú al completar la acción, sin tocar `menus.py`."""
+        name = (self._prev_title if title is None else title).split(" · ")[0]
+        if name:
+            self._close_after = name
+
+    def _nav_keys(self) -> tuple[object, ...]:
+        if curses is None:
+            return ()
+        return (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE)
+
+    def _set_active(self, menu: bool, pick: bool, items, options) -> None:
+        self._active_list = None
+        self._active_option = None
+        self._active_back = False
+        if (menu or pick) and items and (self._nav_block == "list" or pick):
+            self._active_list = items[self._list_cursor][0]
+        elif menu and self._nav_block == "options":
+            if self._menu_cursor < len(options):
+                self._active_option = self._menu_cursor + 1
+            else:
+                self._active_back = True  # [ volver ] también se navega con flechas
+
+    def _prompt_loop(self, prompt: str, menu: bool, history: list[str]) -> str:
+        edit = _LineEdit()
+        options = menu_options(self.panel) if menu else []
+        pick = is_pick_prompt(prompt)
+        items = list_options(self.panel) if (menu and options) or pick else []
+        title = panel_title(self.panel)
+        labels = [label.lower() for _, label, _ in options]
+        nav_keys = self._nav_keys()
+        if items:
+            marked = next((index for index, (_, _, is_current) in enumerate(items) if is_current), 0)
+            self._list_cursor = min(marked, len(items) - 1)
+            self._nav_block = "list"
+        else:
+            self._nav_block = "options"
+        if options:
+            marked = next((index for index, (_, _, is_current) in enumerate(options) if is_current), 0)
+            self._menu_cursor = min(marked, len(options) - 1)
+        else:
+            self._menu_cursor = 0  # sin opciones, el cursor arranca en [ volver ]
+        self._role = prompt_role(prompt, menu)
+        self._panel_hidden = self._role == "field"  # carga de texto: Z2 se achica
+        while True:
+            matches = (
+                completions(edit.buffer)
+                if not menu and not self._suggest_dismissed and edit.buffer.startswith("/")
+                else []
+            )
+            if matches:
+                self._suggest_cursor = max(0, min(self._suggest_cursor, len(matches) - 1))
+            self._set_active(menu, pick, items, options)
+            self.render(edit, matches, in_menu=menu)
+            key = self._read_key()
+            if curses is not None and key == curses.KEY_RESIZE:
+                self._scroll = 0
+                self._suggest_cursor = 0
+                continue
+            if self._help_open:
+                if key in nav_keys:
+                    delta = -1 if key in (curses.KEY_UP, curses.KEY_PPAGE) else 1
+                    self._help_scroll = max(0, self._help_scroll + delta)
+                else:
+                    self._help_open = False  # la tecla solo cierra, no escribe
+                continue
+            if self._delete_cartel is not None:
+                decision = cartel_decision(key)
+                if decision is None:
+                    continue
+                target = self._delete_cartel
+                self._delete_cartel = None
+                if decision == "confirm":
+                    self._auto_confirm_delete = True
+                    self._preselect = target[2]
+                    return self._submit("eliminar", history)
+                continue
+
+            if matches:
+                if key in nav_keys:
+                    delta = -1 if key in (curses.KEY_UP, curses.KEY_PPAGE) else 1
+                    page = MAX_SUGGESTIONS if key in (curses.KEY_PPAGE, curses.KEY_NPAGE) else 1
+                    self._suggest_cursor = (self._suggest_cursor + delta * page) % len(matches)
+                    continue
+                if key == "\x1b":
+                    self._suggest_dismissed = True
+                    continue
+                if key == "\t" or (curses is not None and key == curses.KEY_BTAB):
+                    if not edit.completion_base:
+                        edit.completion_base = edit.buffer
+                    base = completions(edit.completion_base) or matches
+                    self._completion_step = max(
+                        0, self._completion_step + (-1 if key == curses.KEY_BTAB else 1)
+                    )
+                    index = (self._completion_step - 1) % len(base)
+                    edit.buffer = base[index]
+                    edit.cursor = len(edit.buffer)
+                    edit.history = None
+                    self._suggest_cursor = index % len(matches)
+                    continue
+                if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER):
+                    return self._submit(matches[self._suggest_cursor], history, prompt_label(self._role, self._unicode))
+            elif menu and not edit.buffer:
+                if key == "?":
+                    self._help_open = True
+                    self._help_scroll = 0
+                    continue
+                if key in nav_keys:
+                    delta = -1 if key in (curses.KEY_UP, curses.KEY_PPAGE) else 1
+                    page = 5 if key in (curses.KEY_PPAGE, curses.KEY_NPAGE) else 1
+                    paging = key in (curses.KEY_PPAGE, curses.KEY_NPAGE)
+                    _, _, _, _, _, kind, payload = self._layout(edit, matches)
+                    hidden = payload[2] if kind == "panel" else 0  # type: ignore[index]
+                    if paging and hidden:
+                        # Panel más largo que Zona 2: RePg/ReAv desplazan sin volver a ▸.
+                        self._panel_scroll = max(0, min(hidden, self._panel_scroll + delta * page))
+                        self._should_follow = False
+                    elif self._nav_block == "list" and items:
+                        self._list_cursor = (self._list_cursor + delta * page) % len(items)
+                        self._should_follow = True
+                    else:
+                        self._menu_cursor = (self._menu_cursor + delta * page) % (len(options) + 1)
+                        self._should_follow = True
+                    continue
+                if curses is not None and key in (curses.KEY_LEFT, curses.KEY_RIGHT) and options:
+                    self._nav_block = "options"
+                    self._menu_cursor = (
+                        self._menu_cursor + (-1 if key == curses.KEY_LEFT else 1)
+                    ) % (len(options) + 1)
+                    self._should_follow = True
+                    continue
+                if key == "\t":
+                    if items and options:
+                        self._nav_block = "options" if self._nav_block == "list" else "list"
+                        self._should_follow = True
+                    continue
+                if key == "D" and items and "eliminar" in labels:
+                    self._delete_cartel = (title, items[self._list_cursor][1], items[self._list_cursor][0])
+                    continue
+                shortcut = shortcut_answer(key, labels, items[self._list_cursor][0] if items else None)
+                if shortcut is not None:
+                    answer, marker = shortcut
+                    self._preselect = marker
+                    return self._submit(answer, history)
+                if isinstance(key, str) and key in "123456789" and int(key) <= len(options):
+                    return self._submit(str(options[int(key) - 1][0]), history)
+                if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER):
+                    if self._nav_block == "list" and items:
+                        action = action_for_title(labels)
+                        if action:
+                            self._preselect = items[self._list_cursor][0]
+                            return self._submit(action, history)
+                        return ""
+                    if self._menu_cursor >= len(options):
+                        return "volver"  # Enter sobre [ volver ]
+                    if options:
+                        return self._submit(str(options[self._menu_cursor][0]), history)
+                    return ""
+                if key == "\x1b":
+                    return "volver"
+            elif pick and not edit.buffer and items and key in nav_keys:
+                delta = -1 if key in (curses.KEY_UP, curses.KEY_PPAGE) else 1
+                page = 5 if key in (curses.KEY_PPAGE, curses.KEY_NPAGE) else 1
+                self._list_cursor = (self._list_cursor + delta * page) % len(items)
+                self._should_follow = True
+                continue
+            elif pick and not edit.buffer and items and isinstance(key, str) and key in "123456789":
+                rank = int(key) - 1
+                if rank < len(items):
+                    self._arm_close_after()
+                    return self._submit(items[rank][0], history)
+            elif (
+                pick and not edit.buffer and items
+                and key in ("\n", "\r", curses.KEY_ENTER)
+            ):
+                self._arm_close_after()
+                return self._submit(items[self._list_cursor][0], history)
+
+            if self._role == "prompt" and not edit.buffer and key == "?":
+                self._help_open = True
+                self._help_scroll = 0
+                continue
+            if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER):
+                if edit.buffer.strip():
+                    label = None if menu else prompt_label(self._role, self._unicode)
+                    return self._submit(edit.buffer, history, label)
+                return "" if not menu else "volver"
+            if key == "\x1b":
+                return "volver" if menu else ""
+            if key == "\x03":
+                edit.buffer = ""
+                edit.cursor = 0
+                edit.history = None
+                edit.completion_base = ""
+                self._completion_step = 0
+                self._suggest_cursor = 0
+                self._suggest_dismissed = False
+                continue
+            if key == "\x04" and not edit.buffer:
+                raise EOFError
+            if edit_key(key, edit, history):
+                edit.completion_base = ""
+                self._completion_step = 0
+                self._suggest_cursor = 0
+                self._suggest_dismissed = False
+                continue
+
+    def _submit(self, line: str, history: list[str], echo_label: str | None = None) -> str:
+        if line.strip():
+            self._add_history(history, line)
+        if echo_label is not None:
+            self.live(echo_label + line, "")
+        return line
+
+    def out(self, text: str = "") -> None:
+        self._panel_hidden = False
+        title = panel_title([text])
+        if title:
+            # Conservar filas de lista, provider y resultados de /discover al repintar.
+            carried = [
+                line for line in self.panel
+                if _LIST_RE.match(line) or _PROVIDER_RE.match(line) or _RESULT_RE.match(line)
+            ]
+            self.panel = [text] + carried
+            self._prev_title = title
+            self._list_cursor = 0
+            self._menu_cursor = 0
+            self._suggest_cursor = 0
+            self._should_follow = True
+        else:
+            self.panel.append(text)
+            if "[OK]" in text:
+                self._last_ok = text.strip()
+                self._arm_close_after()  # acción completada: cerrar al volver al menú
+
+    def ask(self, prompt: str = "  > ") -> str:
+        if self._close_after and is_menu_prompt(prompt) and panel_title(self.panel) == self._close_after:
+            # `menus.py` reabrió el mismo submenú tras aplicar la opción.
+            if self._last_ok:
+                self.live(self._last_ok, "ok")
+                self._last_ok = None
+            self._close_after = None
+            self.panel = []
+            self._prev_title = ""
+            return "volver"
+        if self._preselect is not None and is_pick_prompt(prompt):
+            answer = self._preselect
+            self._preselect = None
+            self._arm_close_after()
+            return self._submit(answer, self._ask_history)
+        if self._auto_confirm_delete:
+            if panel_title(self.panel).endswith("· eliminar"):
+                self._auto_confirm_delete = False
+                self._preselect = None
+                return "confirmar"
+            self._auto_confirm_delete = False
+        self._preselect = None
+        if "texto a buscar" in prompt:
+            # `/discover` pide una consulta nueva: Zona 2 se achica a 0 filas.
+            self.panel = []
+            self._prev_title = ""
+            self._panel_scroll = 0
+        menu = is_menu_prompt(prompt)
+        return self._prompt_loop(prompt, menu, self._ask_history)
+
+    def read_line(self, prompt: str = "> ") -> str:
+        self.panel = []
+        self._prev_title = ""
+        self._close_after = None
+        self._last_ok = None
+        self._panel_scroll = 0
+        self._completion_step = 0
+        self._suggest_cursor = 0
+        self._suggest_dismissed = False
+        self._role = "prompt"
+        return self._prompt_loop(prompt, False, self.history)
+
+    def live(self, text: str = "", style: str = "") -> None:
+        if not style:
+            style = status_style(text)
+        self.transcript.append((text, style))
+        self._scroll = 0
+        if self._overlay is None:
+            self.render()
+
+    def banner(self, lines: list[str]) -> None:
+        if lines:
+            self.live(lines[-1], "muted")
+
+    def confirm(self, proposal: Proposal) -> str:
+        self._overlay = (proposal, 0)
+        try:
+            while self._overlay is not None:
+                self.render()
+                decision, index = overlay_decision(self._read_key(), self._overlay[1])
+                if decision is not None:
+                    return decision
+                self._overlay = (proposal, index)
+            return "cancel"
+        finally:
+            self._overlay = None
+
+    def set_status(self, **kwargs) -> None:
+        self.status.update({key: str(value) for key, value in kwargs.items()})
+
+    def refresh(self) -> None:
+        self.render()
