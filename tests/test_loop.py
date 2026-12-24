@@ -457,6 +457,74 @@ class YokeLoopTest(unittest.TestCase):
         self.assertEqual(self.session.turn, 1)
         self.assertEqual([e.turn for e in self.session.events if e.type == "user_message"], [1])
 
+    def test_unsupported_turn_is_marked_logged_and_shown(self) -> None:
+        import contextlib, io
+
+        client = FakeClient(plan({"text": "dime el clima", "kind": "unsupported"}))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            answer = run_turn(
+                self.session, self.registry, ScriptedGate([]), client,
+                "dime el clima", store=self.store,
+            )
+        self.assertEqual(answer, "No se pudo manejar la petición: dime el clima")
+        self.assertEqual(len(client.calls), 1)  # sin Humanizador
+        self.assertEqual(self.session.turnos[0].degradacion, "unsupported")
+        events = [e for e in self.session.events if e.type == "degraded_plan"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["motivo"], "unsupported")
+        self.assertIn("[DEGRADADO] unsupported: dime el clima", buf.getvalue())
+        rows = self.store.executions()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["estado"], "degradado")
+        self.assertEqual(rows[0]["tool"], "")
+        self.assertEqual(rows[0]["resultado_o_error"], "dime el clima")
+
+    def test_unknown_tool_turn_is_marked_as_tool_inexistente(self) -> None:
+        import contextlib, io
+
+        client = FakeClient(plan(tool_req("usá git", "git")))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            answer = run_turn(
+                self.session, self.registry, ScriptedGate([]), client,
+                "usá git", store=self.store,
+            )
+        self.assertEqual(answer, "No se pudo manejar la petición: usá git")
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(self.session.turnos[0].degradacion, "tool_inexistente")
+        events = [e for e in self.session.events if e.type == "degraded_plan"]
+        self.assertEqual(events[0].payload["motivo"], "tool_inexistente")
+        self.assertIn("[DEGRADADO] tool_inexistente: Herramienta inexistente: git", buf.getvalue())
+        rows = self.store.executions()
+        self.assertEqual(rows[0]["estado"], "degradado")
+        self.assertEqual(rows[0]["tool"], "git")
+
+    def test_invalid_plan_shows_degraded_notice_without_persisting(self) -> None:
+        import contextlib, io
+        from yoke.loop import InvalidPlanError
+
+        client = FakeClient(plan(tool_req("leé", "read", path=123)))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(InvalidPlanError):
+                run_turn(
+                    self.session, self.registry, ScriptedGate([]), client,
+                    "leé", store=self.store,
+                )
+        self.assertIn("[DEGRADADO] plan inválido: read.path: se esperaba tipo string", buf.getvalue())
+        self.assertEqual(self.session.turn, 0)
+        self.assertEqual(self.session.events, [])
+        self.assertEqual(self.store.executions(), [])
+
+    def test_old_turn_without_degradacion_loads(self) -> None:
+        from yoke.models import Turno
+
+        old = {"peticion": "hola", "acciones": [], "resultado": "No hice nada."}
+        turno = Turno.from_dict(old)
+        self.assertIsNone(turno.degradacion)
+        self.assertEqual(turno.to_dict(), old)
+
     def test_format_action(self) -> None:
         from yoke.loop import format_action
         self.assertEqual(format_action("read", {"path": "README.md"}), "read: README.md")

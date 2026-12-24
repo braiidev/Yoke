@@ -240,6 +240,17 @@ class MenusTest(unittest.TestCase):
         self.assertIn("bash {'command': 'ls'} => rechazado", text)
         self.assertIn("respuesta: Dice hola.", text)
 
+    def test_history_shows_degradation_marker(self) -> None:
+        self.session.turnos = [
+            Turno(peticion="dime el clima", degradacion="unsupported",
+                  resultado="No se pudo manejar la petición: dime el clima")
+        ]
+        self.io.answers = ["volver"]
+        dispatch(self.state, "history")
+        text = self.io.text()
+        self.assertIn("dime el clima", text)
+        self.assertIn("[DEGRADADO] unsupported", text)
+
     def test_config_is_yoke_only_without_credentials(self) -> None:
         self.connection.api_key = "sk-super-secreto-1234"
         self.connection.provider = "groq"

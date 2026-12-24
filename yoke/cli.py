@@ -9,7 +9,7 @@ from . import __version__
 from .connection import Connection, LiveClient, connection_from_env
 from .db import Store
 from .gate import TerminalGate
-from .loop import YokeError, run_turn
+from .loop import InvalidPlanError, YokeError, run_turn
 from .menus import MenuIO, ShellState, dispatch
 from .operators import OpenAIClient
 from .registry import Registry
@@ -72,6 +72,9 @@ def _process_line(
             stripped,
             store=store,
         )
+    except InvalidPlanError:
+        # El aviso [DEGRADADO] ya se imprimió en run_turn.
+        return "ok"
     except YokeError as exc:
         print(f"Error: {exc}")
         return "ok"

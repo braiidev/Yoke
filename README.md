@@ -38,7 +38,10 @@ dos, el REPL sale con código 2 y pide configurar `/provider` y `/model`.
   Antes de registrar la interacción, `tool` y `arguments` se validan contra el
   manifiesto; si el plan es inválido, da error y no persiste `user_message` ni
   eventos del intento. Si ninguna herramienta sirve, responde
-  `No se pudo manejar la petición: <text>`.
+  `No se pudo manejar la petición: <text>`. Los planes degradados (`unsupported`,
+  `tool` inexistente, plan inválido) se muestran con `[DEGRADADO]`; los dos
+  primeros quedan marcados en `/history` y en `execution_log` con
+  `estado='degradado'`, y el inválido no deja rastro en la sesión.
 - **6 herramientas** en sqlite (`read`, `write`, `edit`, `search`, `list`,
   `bash`), editables sin tocar código; `search` devuelve `N coincidencias` +
   detalle. El catálogo y los `tags` se editan en la tabla `tools` de

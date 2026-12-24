@@ -659,6 +659,8 @@ def menu_history(state: ShellState) -> None:
         lines.append("  Sin turnos en esta sesión.")
     for index, turno in enumerate(turnos, 1):
         lines.append(f"  [{index}] {turno.peticion[:120]}")
+        if turno.degradacion:
+            lines.append(f"      [DEGRADADO] {turno.degradacion}")
         if not turno.acciones:
             lines.append("      (sin acciones)")
         for accion in turno.acciones:

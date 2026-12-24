@@ -34,6 +34,10 @@ class YokeError(Exception):
     pass
 
 
+class InvalidPlanError(YokeError):
+    """Plan inválido: ya se mostró en vista y no persiste nada de la sesión."""
+
+
 class PlanError(Exception):
     pass
 
@@ -415,7 +419,32 @@ def run_turn(
         validate_plan(requests, registry)
     except PlanError as exc:
         # Sin mutar session: un plan inválido no persiste user_message ni eventos.
-        raise YokeError(str(exc)) from exc
+        print(f"  [DEGRADADO] plan inválido: {exc}")
+        raise InvalidPlanError(str(exc)) from exc
+
+    # Plan degradado: ninguna petición del plan tiene una herramienta ejecutable.
+    degraded = [
+        r
+        for r in requests
+        if r.kind == "unsupported"
+        or (r.kind == "tool" and registry.get(r.tool or "") is None)
+    ]
+    has_runnable = any(
+        r.kind == "tool" and registry.get(r.tool or "") is not None
+        for r in requests
+    )
+    degradacion: str | None = None
+    detalle = ""
+    tool_audit = ""
+    if degraded and not has_runnable:
+        first = degraded[0]
+        if first.kind == "tool":
+            degradacion = "tool_inexistente"
+            tool_audit = first.tool or ""
+            detalle = f"Herramienta inexistente: {tool_audit}."
+        else:
+            degradacion = "unsupported"
+            detalle = first.text
 
     # Recién con plan válido se registra el turno: turn cuenta solo turnos
     # usuario→modelo, alineado con len(turnos) y Event.turn. Las líneas de
@@ -427,8 +456,15 @@ def run_turn(
     session.log(
         "plan", requests=[request.to_dict() for request in requests]
     )
+    if degradacion:
+        session.log("degraded_plan", motivo=degradacion, detalle=detalle)
+        print(f"  [DEGRADADO] {degradacion}: {detalle}")
+        if store is not None:
+            store.log_execution(
+                session.id, time.time(), tool_audit, {}, detalle, "degradado"
+            )
 
-    turno = Turno(peticion=user_text)
+    turno = Turno(peticion=user_text, degradacion=degradacion)
     outcomes: list[dict] = []
     for request in requests:
         if request.kind != "tool":

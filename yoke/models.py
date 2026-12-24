@@ -85,13 +85,17 @@ class Turno:
     peticion: str
     acciones: list[Accion] = field(default_factory=list)
     resultado: str = ""
+    degradacion: str | None = None  # unsupported | tool_inexistente (sin acciones)
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "peticion": self.peticion,
             "acciones": [a.to_dict() for a in self.acciones],
             "resultado": self.resultado,
         }
+        if self.degradacion:
+            data["degradacion"] = self.degradacion
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "Turno":
@@ -99,4 +103,5 @@ class Turno:
             peticion=data.get("peticion", ""),
             acciones=[Accion.from_dict(a) for a in data.get("acciones", [])],
             resultado=data.get("resultado", ""),
+            degradacion=data.get("degradacion"),
         )

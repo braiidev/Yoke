@@ -88,6 +88,16 @@ Usuario → Yoke → Selector (contexto construido) → plan de 1..3 requests
    Humanizador. Igual si el Selector pide una herramienta inexistente.
 4. Rechazo, error y salida vuelven al Humanizador tal cual, para que informe sin
    inventar.
+5. **Planes degradados (`v0.14.0`), representación uniforme:** cuando ninguna
+   petición del plan tiene una herramienta ejecutable (`unsupported` o `tool`
+   inexistente), se marca `[DEGRADADO] <motivo>` en vivo y en `/history`,
+   `Turno.degradacion` (`unsupported | tool_inexistente`), un evento
+   `degraded_plan` y una fila `estado='degradado'` en `execution_log` (con el
+   tool pedido si inexistente). Un plan inválido (`parse_plan`/`validate_plan`)
+   también muestra `[DEGRADADO] plan inválido` pero **no persiste nada** de la
+   sesión ni del log (`v0.13.0`). No hay piso fijo adicional de tools: el
+   Selector ya recibe el catálogo completo y las 6 bootstrap son inmutables.
+   Planes mixtos (-tool ejecutable + una degradada-) siguen el flujo normal.
 
 ## 6. Catálogo de herramientas
 
@@ -280,8 +290,10 @@ Fallback al activar provider: `last_model` del provider → primer modelo de
   puerta del Selector (ver §6).
 - `v0.13.0`: validación de `arguments` contra el manifiesto antes de proponer;
   un plan inválido no deja rastro en la sesión.
-- Planes degradados (`v0.14.0`), confirmación seleccionable (`v0.15.0`) y
-  mejorar la experiencia del Selector (`v0.16.0`) siguen en la cola.
+- `v0.14.0`: marca y log unificado de planes degradados que sí ocurren hoy;
+  sin shortlist ni piso fijo adicional.
+- Confirmación seleccionable (`v0.15.0`) y mejorar la experiencia del Selector
+  (`v0.16.0`) siguen en la cola.
 
 ## 11. Método y nombres
 
