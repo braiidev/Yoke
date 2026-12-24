@@ -26,22 +26,16 @@ class Gate(Protocol):
 
 
 class TerminalGate:
+    """Puerta humana: delega la interacción en la vista inyectada (v3)."""
+
+    def __init__(self, view: object | None = None) -> None:
+        self.view = view
+
     def confirm(self, proposal: Proposal) -> Decision:
-        print()
-        print("  [!] riesgo alto - confirmar ejecución")
-        print(f"      cwd: {proposal.cwd}")
-        print()
-        print("      [ once ]  [ always ]  [ cancel ]")
-        print()
-        try:
-            answer = input("  > ").strip().lower()
-        except EOFError:
-            return "cancel"
-        if answer in {"always", "a", "siempre"}:
-            return "always"
-        if answer in {"once", "o", "una", "s", "si", "sí", "y", "yes"}:
-            return "once"
-        return "cancel"
+        from .ui import PlainView
+
+        view = self.view or PlainView()
+        return view.confirm(proposal)
 
 
 class ScriptedGate:

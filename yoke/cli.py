@@ -9,11 +9,12 @@ from . import __version__
 from .connection import Connection, LiveClient, connection_from_env
 from .db import Store
 from .gate import TerminalGate
-from .loop import InvalidPlanError, YokeError, run_turn
+from .loop import InvalidPlanError, YokeError, emit, run_turn
 from .menus import MenuIO, ShellState, dispatch
 from .operators import OpenAIClient
 from .registry import Registry
 from .session import Session, default_session_dir
+from .ui import PlainView, TooSmall, run_tui, should_use_tui
 
 
 def _client_from_env(
@@ -23,13 +24,31 @@ def _client_from_env(
     return connection_from_env(store or Store(), session).client()
 
 
-def _banner(session: Session, registry: Registry, session_path: Path) -> None:
-    print(f"Yoke {__version__}")
-    print(f"sesión: {session.id}  {session_path}")
-    print(f"cwd: {session.cwd}")
-    print(f"operador: IA ({session.model})  modo: {session.mode}")
-    print("herramientas: " + ", ".join(m.name for m in registry.active()))
-    print("escribí /help para comandos; /quit para salir.\n")
+def _status(state: ShellState) -> dict[str, str]:
+    return {
+        "session": state.session.id,
+        "mode": state.session.mode,
+        "provider": state.connection.provider or "(config directa)",
+        "model": state.connection.model or "(sin modelo)",
+        "cwd": state.session.cwd,
+        "turnos": len(state.session.turnos),
+        "herramientas": len(state.registry.active()),
+    }
+
+
+def _banner(
+    session: Session, registry: Registry, session_path: Path, view
+) -> None:
+    view.banner(
+        [
+            f"Yoke {__version__}",
+            f"sesión: {session.id}  {session_path}",
+            f"cwd: {session.cwd}",
+            f"operador: IA ({session.model})  modo: {session.mode}",
+            "herramientas: " + ", ".join(m.name for m in registry.active()),
+            "escribí /help para comandos; /quit para salir.\n",
+        ]
+    )
 
 
 def _process_line(
@@ -41,6 +60,7 @@ def _process_line(
     line: str,
     store: Store | None = None,
     state: ShellState | None = None,
+    view=None,
 ) -> str:
     stripped = line.strip()
     if not stripped:
@@ -59,7 +79,7 @@ def _process_line(
                 session_path=session_path,
                 connection=connection_from_env(resolved_store, session),
                 gate=gate,
-                io=MenuIO(),
+                io=view or MenuIO(),
             )
         return dispatch(state, name, rest)
 
@@ -71,15 +91,47 @@ def _process_line(
             client,
             stripped,
             store=store,
+            view=view,
         )
     except InvalidPlanError:
-        # El aviso [DEGRADADO] ya se imprimió en run_turn.
+        # El aviso [DEGRADADO] ya se mostró en run_turn.
         return "ok"
     except YokeError as exc:
-        print(f"Error: {exc}")
+        emit(view, f"Error: {exc}")
         return "ok"
-    print(answer)
+    emit(view, answer)
     return "ok"
+
+
+def _repl(state: ShellState, live_client: LiveClient) -> str:
+    view = state.io
+    view.set_status(**_status(state))
+    while True:
+        try:
+            line = view.read_line("> ")
+        except (EOFError, KeyboardInterrupt):
+            view.live()
+            return "done"
+        try:
+            if not line.strip():
+                continue
+            result = _process_line(
+                state.session,
+                state.registry,
+                state.gate,
+                live_client,
+                state.session_path,
+                line,
+                store=state.store,
+                state=state,
+                view=view,
+            )
+            state.session.save(state.session_path)
+            view.set_status(**_status(state))
+            if result == "quit":
+                return "done"
+        except TooSmall:
+            return "too_small"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         session_path=session_path,
         connection=connection,
         gate=gate,
-        io=MenuIO(),
+        io=PlainView(),
     )
 
     if args.once is not None:
@@ -135,32 +187,28 @@ def main(argv: list[str] | None = None) -> int:
             args.once,
             store=store,
             state=state,
+            view=state.io,
         )
         session.save(state.session_path)
         return 0
 
-    _banner(session, registry, state.session_path)
-    while True:
-        try:
-            line = input("> ")
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
-        if not line.strip():
-            continue
-        result = _process_line(
-            session,
-            registry,
-            gate,
-            live_client,
-            session_path,
-            line,
-            store=store,
-            state=state,
-        )
-        if result == "quit":
-            break
-        session.save(state.session_path)
+    result = None
+    if should_use_tui():
+        def _attach(tui_view):
+            state.io = tui_view
+            gate.view = tui_view
+            _banner(session, registry, state.session_path, tui_view)
+            return _repl(state, live_client)
+
+        result = run_tui(_attach)
+
+    if result != "done":
+        # Sin TTY, TERM=dumb, NO_COLOR o pantalla chica: modo plano con el mismo estado.
+        plain = PlainView()
+        state.io = plain
+        gate.view = plain
+        _banner(session, registry, state.session_path, plain)
+        _repl(state, live_client)
 
     session.save(state.session_path)
     print(f"\nsesión guardada: {state.session_path}")

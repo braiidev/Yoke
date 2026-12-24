@@ -28,6 +28,59 @@ Si hay `api_key` y `model` guardados en sqlite, no hace falta exportar nada:
 la precedencia al arrancar es `YOKE_* > sqlite > default`. Sin ninguno de los
 dos, el REPL sale con código 2 y pide configurar `/provider` y `/model`.
 
+## Interfaz
+
+Con TTY interactivo y `TERM` útil arranca la TUI `curses` de **4 zonas**; sin
+TTY, con `TERM=dumb`, `NO_COLOR`, `YOKE_UI=plain` o pantalla menor a 12×60 cae
+al modo plano de texto, idéntico al de siempre. La lógica, la puerta y la
+persistencia son las mismas en ambos.
+
+```text
+Status bar (fija, arriba)
+Zona 1 · Transcripción (scroll; cede alto a Zona 2)
+Zona 2 · Dinámica: lista sin números + barra de acciones, ventanita `/`, cartel, modal, atajos
+Zona 3 · Prompt fijo: rotulado + ayuda (nunca se reutiliza para elegir)
+```
+
+- **Zona 3 rotulada:** `> ` para mensaje o `/comando`, `opción ▸ ` en submenús,
+  `texto: ` y `número: ` en campos de carga. Las elecciones por teclado (`c`,
+  `e`, `D`, barra de acciones) no escriben en la transcripción; el texto
+  escrito sí se registra con su rótulo.
+- **Zona 2 dinámica:** crece o se achica según su contenido (0 filas cuando no
+  hay menú, popup, cartel ni modal) y es la única por la que se navegan listas,
+  acciones y confirmaciones; los campos de carga viven en Zona 3. No muestra
+  números ni responde a `1-9`: las filas llevan viñeta `-`, `▸` de cursor y `*`
+  de selección actual, sin duplicarlas en una fila horizontal. Al pie hay una
+  sola barra de acciones contextual (`[ volver ]`, `[agregar]  [ volver ]`,
+  `[ver] [editar] [eliminar]  [ volver ]`, `[ Nueva ]  [ volver ]`,
+  `[ver detalle] (del seleccionado) [buscar]  [ volver ]`). `Enter` sobre una
+  fila la selecciona y cambia la barra; `↑↓` va de la última fila a la barra y
+  `↑` vuelve a la lista; `←→` recorre los botones de la barra. El scroll sigue
+  a `▸` y no se reinicia al abrir cada prompt; `RePg/ReAv` desplazan un panel
+  más largo que la zona. Los encabezados de sección (`sesiones:`) van en
+  negrita/subrayado; las líneas largas se truncan al ancho de la zona. En
+  `/discover` los resultados quedan visibles junto a la barra; `[ver detalle]`
+  abre `/tools` con la herramienta marcada y `[ Nueva ]` en `/session` abre
+  `/new`.
+- **Ventanita de `/comandos`:** al escribir `/` se abre en Zona 2 con hasta 5
+  sugerencias. `↑/↓` y `PageUp/PageDown` mueven `▸` y scrollean; `Enter` escribe
+  y **envía** el comando; `Tab` solo completa/cicla sin enviar; `Esc` cierra.
+- **Flechas:** `←/→`, `Home/End`, `Backspace` y `Supr` editan texto; `↑/↓`
+  recorren historial en el prompt sin sugerencias, mueven `▸` por las filas de
+  Zona 2 y la barra (el `*` de estado actual no se mueve), y eligen
+  `once`/`always`/`cancel` con `←/→` en la confirmación; `RePg/ReAv` desplazan
+  la transcripción o un panel largo.
+- **Atajos de submenú:** sobre la fila bajo cursor, `c` crear/agregar, `e`
+  editar, `D` (mayúscula) abre un cartel para eliminar (`Enter` confirma,
+  cualquier otra tecla cancela; sin atajo `s`, seleccionar/abrir se hace con
+  `Enter`), `?` abre/cierra el panel de atajos desde el prompt o el submenú. Al
+  completar una acción con `[OK]`, el submenú se cierra y vuelve al prompt;
+  `[ volver ]` y `Esc` también vuelven.
+- **Globales:** `Enter` confirma, envía o elige; `Esc` cancela o vuelve siempre;
+  `Ctrl+C` limpia la línea; `Ctrl+D` sale guardando sesión. El cursor de bloque
+  del terminal queda oculto dentro de la TUI. En la confirmación de riesgo
+  siguen sirviendo `o`/`a`/`c` y `←/→` + `Enter`.
+
 ## Cómo decide Yoke
 
 - **Modelo stateless:** el Selector recibe un solo mensaje `user` armado por

@@ -1,0 +1,167 @@
+Yoke 0.15.0 | sesión: 3a6d4a053040 | modo: manual | provider: groq | modelo: qwen/qwen3.8-27b
+cwd: /data/data/com.termux/files/home/Dev/Yoke | turnos: 0 | herramientas: 7
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ escribí /help para comandos; /quit para salir.
+ > /tools
+ > /tools
+ texto: hola
+ > /config
+ > /effort
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   -- /effort --
+   actual: low (none = apagado)
+
+      - none
+ ▸ *  - low
+      - medium
+      - high
+
+   [ volver ]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+opción ▸
+↑↓ filas y [ volver ] · ←→ botones · Tab lista/botones · c/e/D · ? atajos · esc volver
+
+
+Yoke 0.15.0 | sesión: 3a6d4a053040 | modo: manual | provider: groq | modelo: qwen/qwen3.8-27b
+cwd: /data/data/com.termux/files/home/Dev/Yoke | turnos: 0 | herramientas: 7
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ escribí /help para comandos; /quit para salir.
+ > /tools
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   -- /tools --
+   7 herramientas (6: inmutables, 1 añadida)
+     - read [read]: Lee un archivo de texto, con offset y límite de líneas.
+ ▸   - write [write]: Crea o sobrescribe un archivo de texto; crea directorios padres.
+     - edit [write]: Reemplaza una única aparición exacta de texto en un archivo.
+     - search [read]: Busca texto en un archivo o directorio, sin abrir red.
+     - list [read]: Lista archivos y carpetas de un directorio.
+     - bash [exec]: Ejecuta un comando de shell en el cwd con timeout.
+     - weather [net]: Ver estado der clima en mi ciudaudad actualmente. [user]
+   Aviso: una fila nueva solo registra el catálogo; sin handler en yoke/tools.py su ejecución dará error.
+
+    [agregar]  [ volver ]
+# Si el cursor esta en "weather" (que es el ultimo) y salta abajo a [agregar] hacer arriba hacer que vuelva a la lista;
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+opción ▸
+↑↓ filas y [ volver ] · ←→ botones · Tab lista/botones · c/e/D · ? atajos · esc volver
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   -- /tools --
+   7 herramientas (6: inmutables, 1 añadida)
+     - read [read]: Lee un archivo de texto, con offset y límite de líneas.
+ ▸   - write [write]: Crea o sobrescribe un archivo de texto; crea directorios padres.
+     - edit [write]: Reemplaza una única aparición exacta de texto en un archivo.
+     - search [read]: Busca texto en un archivo o directorio, sin abrir red.
+     - list [read]: Lista archivos y carpetas de un directorio.
+     - bash [exec]: Ejecuta un comando de shell en el cwd con timeout.
+     - weather [net]: Ver estado der clima en mi ciudaudad actualmente. [user]
+   Aviso: una fila nueva solo registra el catálogo; sin handler en yoke/tools.py su ejecución dará error.
+
+#Enter selecciona bajo cursor, menu cambia a:
+    [ver] [editar] [eliminar] [volver]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+Yoke 0.15.0 | sesión: f6643622a9a2 | modo: manual | provider: groq | modelo: qwen/qwen3.8-27b
+cwd: /data/data/com.termux/files/home/Dev/Yoke | turnos: 0 | herramientas: 7
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ escribí /help para comandos; /quit para salir.
+ > /discover
+ texto: Clima
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   -- /discover --
+   - weather: Ver estado der clima en mi ciudaudad actualmente.
+
+   [ver detalle] (del seleccionado) [buscar]  [▸volver]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+opción ▸
+↑↓ filas y [ volver ] · ←→ botones · Tab lista/botones · c/e/D · ? atajos · esc volver
+
+
+Yoke 0.15.0 | sesión: 51044255bf7a | modo: manual | provider: groq | modelo: qwen/qwen3.8-27b
+cwd: /data/data/com.termux/files/home/Dev/Yoke | turnos: 0 | herramientas: 7
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 
+ escribí /help para comandos; /quit para salir.
+ > /session
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   -- /session --
+   actual: 51044255bf7a
+   cwd: /data/data/com.termux/files/home/Dev/Yoke
+   modo: manual  provider: groq  modelo: qwen/qwen3.8-27b
+   turnos: 0  eventos: 0
+   sesiones: #añadir negrita o subrayado
+ ▸ * [1] 51044255bf7a  turnos: 0  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [2] f6643622a9a2  turnos: 0  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [3] 6adb265462e2  turnos: 0  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [4] 3a6d4a053040  turnos: 0  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [5] a4f70da3ecb3  turnos: 0  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [6] 722e3660d0fe  turnos: 1  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [7] d6286a921bec  turnos: 1  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [8] 65af97dd906c  turnos: 1  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [9] ede285d4a7ef  turnos: 0  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [10] 5416babdb472  turnos: 1  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [11] 9f6eab58cfe7  turnos: 1  cwd: /data/data/com.termux/files/home/Dev/Yoke
+     [12] 9a5fcb855e84  turnos: 8  cwd: /data/data/com.termux/files/home/Dev/Yoke
+
+   [ Nueva ]  [ volver ]
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 
+opción ▸
+↑↓ filas y [ volver ] · ←→ botones · Tab lista/botones · c/e/D · ? atajos · esc volver
+# Si enter entonces elecciona y el menu cambia a [Abrir] [Eliminar] [Volver]

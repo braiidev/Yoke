@@ -11,6 +11,18 @@ en JSON. Una sola fuente de verdad para la `api_key`: provider activo →
 `providers`; config directa → `config`. Riesgos aceptados: `api_key` en texto
 plano en `.db`; `bash` puede volverse automático si se edita su `risk`.
 Ver `DISCOVERY.md`.
+v3 (estilismo, acuerdo visual en `ReclaimLayout.output`): TUI `curses` de 4
+zonas (Status fijo arriba, Z1 transcripción, Z2 dinámica, Z3 prompt fijo
+rotulado + ayuda) sobre la misma lógica, estado y contrato; confirmación por
+tecla `o/a/c` + flechas, ventanita de hasta 5 sugerencias y modo plano automático
+sin TTY (`--once`, pipes, tests, `NO_COLOR`, `YOKE_UI=plain`) como referencia de
+igualdad. En Zona 2 no hay números ni teclas `1-9`: filas con viñeta `-`,
+`▸` de cursor y `*` de selección actual, sin duplicarlas en barra horizontal;
+una única barra de acciones contextual al pie (`[ volver ]`, `[agregar]  [ volver ]`,
+`[ver] [editar] [eliminar] [volver]`, `[Abrir] [Eliminar] [Volver]`), navegable
+con `↑↓` (de la última fila baja a la barra, `↑` vuelve a la lista) y `←→` entre
+botones; `Enter` sobre una fila la selecciona y cambia la barra. Rotulación de
+secciones en negrita/subrayado; paleta fija; `/config` theme y `/memory` diferidos.
 
 ## Decisiones
 v0.0.0 - cerrado - Fase 0: descubrimiento homologado y repo inicial - Contrato, método y arquitectura en `DISCOVERY.md`; VERDE 2026-12-22; tag `v0.0.0`.
@@ -30,5 +42,9 @@ v0.11.0 - cerrado - CRUD de tools en `/tools` - Seleccionar / agregar / editar /
 v0.12.0 - cerrado - Evaluación de `discover` y selector - Fixture etiquetado de 20 casos (`evals/discover_eval.py`): `discover` recall@1/@3/@5 = 58/83/92% con 6 tools y 39/83/83% con 14; lote del Selector de 12 casos con `reasoning_effort=low` = 11/12; decisión: catálogo completo al Selector, sin shortlist ni selector adaptativo (umbral para reconsiderar: recall@k ≥ 90%); VERDE 2026-12-24; tag `v0.12.0`.
 v0.13.0 - cerrado - Endurecimiento del selector - `validate_plan` contrasta `arguments` contra el manifiesto (`required`, `additionalProperties`, `type`, `enum`, `minimum`/`maximum`) antes de proponer; plan inválido = `YokeError` sin persistir `user_message`, `messages`, `turn` ni `events`; `tool` inexistente conserva el atajo `unsupported`; VERDE 2026-12-24; tag `v0.13.0`.
 v0.14.0 - cerrado - Planes degradados con marca y log unificado - `unsupported`, `tool_inexistente` y plan inválido: representación `[DEGRADADO]` en vista, `Turno.degradacion` + evento `degraded_plan` y fila `estado='degradado'` en `execution_log` para los turnos persistidos; plan inválido sigue sin persistir (v0.13.0); sin piso fijo adicional (catálogo completo + 6 bootstrap ya lo cubren); VERDE 2026-12-24; tag `v0.14.0`.
-v0.15.0 - idea - Confirmación seleccionable (v3 estilismo) - Reemplazar `[ once ] [ always ] [ cancel ]` por opciones por tecla/botón sobre la misma lógica; hoy sigue en texto.
+v0.15.0 - cerrado - TUI curses y confirmación seleccionable (v3 estilismo) - Acuerdo visual de Zona 2 en `ReclaimLayout.output`; 4 zonas (Status, Z1 transcripción, Z2 dinámica, Z3 prompt rotulado + ayuda), ventanita de hasta 5 sugerencias (`↑↓` navegan/scrollean, `Enter` escribe y envía, `Tab` solo completa, `Esc` cierra), Zona 2 sin números ni `1-9` (filas con `-`, `▸`, `*`, encabezados en negrita/subrayado, sin filas duplicadas), una barra de acciones contextual navegable con `↑↓`/`←→` (`Enter` sobre fila la selecciona y cambia la barra), atajos `c/e/D` sobre la fila bajo cursor, `[ver detalle]` → `/tools` marcada y `[ Nueva ]` → `/new`, cierre automático al completar una acción con `[OK]`, panel truncado al ancho con scroll que sigue a `▸` sin reiniciarse por prompt, `RePg/ReAv`, rotulado `> `/`opción ▸ `/`texto: `/`número: ` sin eco de atajos, resultados de `/discover` visibles en Z2, cursor oculto y `ESCDELAY=25`, cartel único de `D`, overlay `o/a/c` + `←/→`, modo plano como fallback y referencia; sin cambios de lógica, sqlite ni contrato; VERDE 2026-12-24; tag `v0.15.0`.
 v0.16.0 - pendiente - Mejorar la experiencia del Selector - Evaluar (sin favorito) enriquecer descripciones/tags/ejemplos del catálogo, shortlist adaptativo recién con `recall@k ≥ 90%`, reparación acotada a 1 reintento ante plan inválido, o índice vectorial para catálogos grandes (rompe stdlib/DB recreable).
+v0.17.0 - idea - Navegación vim `h/j/k/l` con toggle en `/config` y leader key en el prompt - Requiere preferencia de UI separada de sqlite (no romper modo plano byte a byte), evitar colisión con texto libre y definir modo navegar/escribir; diferida a pedido del usuario.
+v0.18.0 - pendiente - Arranque sin conexión - Quitar el `return 2` previo al REPL en `cli.py` y marcar `(sin conexión)` en banner/estado para poder configurar `/provider` y `/model` en la primera sesión; `LiveClient.chat` ya falla con `ModelError` controlado; sin cambios a sqlite, lógica ni contrato de turnos.
+v0.19.0 - idea - Fila de notificaciones para tareas en background - Definir ubicación (tercera fila de Z1, banda entre Z2 y Z3, o barra inferior reubicando Z3), origen de los eventos y convivencia con el prompt fijo de Zona 3; se encara después de `v0.18.0` para no mezclar etapas.
+v0.20.0 - pendiente - Enter sobre una fila lleva `▸` a la barra de acciones - Hoy `Enter` selecciona la fila y cambia la barra contextual pero `▸` sigue en la lista; cuando seleccionar habilite una acción siguiente (`[ver] [editar] [eliminar]`, `[Abrir] [Eliminar]`, `[ver detalle]`), mover el cursor al primer botón (`_in_bar = True`, `_bar_cursor = 0`); no aplica a opciones de aplicación directa como `/effort`, donde `Enter` ejecuta la opción; en `/discover` los resultados ya saltan a `[▸ver detalle]`.
