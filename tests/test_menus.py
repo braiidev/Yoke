@@ -6,7 +6,7 @@ from unittest import mock
 
 from yoke.cli import _process_line
 from yoke.connection import Connection, LiveClient, mask_key
-from yoke.db import DEFAULT_BASE_URL, Config, Provider, Store
+from yoke.db import DEFAULT_BASE_URL, Config, Provider, Store, default_db_path
 from yoke.gate import ScriptedGate
 from yoke.menus import ScriptedIO, ShellState, dispatch
 from yoke.models import Accion, Risk, Turno
@@ -474,6 +474,50 @@ class MenusTest(unittest.TestCase):
         )
         self.assertTrue(any(f"sesión guardada: " in line and new_id in line for line in saved))
         self.assertTrue((default_session_dir() / f"{new_id}.json").exists())
+
+    def test_main_enters_repl_without_connection_and_configures_in_place(self) -> None:
+        from yoke import menus
+        from yoke.cli import main
+
+        _activate_real = menus.activate_provider
+
+        with mock.patch.dict(
+            "os.environ",
+            {"XDG_DATA_HOME": str(self.root), "TERM": "dumb", "YOKE_UI": "plain"},
+            clear=True,
+        ):
+            with mock.patch(
+                "yoke.menus.activate_provider",
+                side_effect=lambda store, conn, session, provider, models_fn=None: (
+                    _activate_real(store, conn, session, provider, _fake_models)
+                ),
+            ):
+                with mock.patch("builtins.input", side_effect=[
+                    "hola",  # sin conexión: error controlado, no corta el REPL
+                    "/provider",
+                    "agregar",
+                    "groq",
+                    "https://api.groq.com/openai/v1",
+                    "sk-1234",
+                    "",  # effort
+                    "",  # volver del submenú
+                    "/quit",
+                ]):
+                    with mock.patch("builtins.print") as printed:
+                        code = main([])
+        lines = [str(c.args[0]) if c.args else "" for c in printed.call_args_list]
+        self.assertEqual(code, 0)
+        self.assertTrue(any("sin conexión:" in line for line in lines))
+        self.assertTrue(any(
+            line.startswith("Error:") and "Operador IA sin configuración" in line
+            for line in lines
+        ))
+        store = Store(default_db_path())
+        provider = store.get_provider("groq")
+        self.assertIsNotNone(provider)
+        self.assertEqual(provider.api_key, "sk-1234")
+        self.assertEqual(store.get_config().model, "openai/gpt-oss-20b")
+        self.assertTrue(any("[OK] provider agregado: groq" in line for line in lines))
 
     def test_mask_key(self) -> None:
         self.assertEqual(mask_key("sk-1234"), "****1234")

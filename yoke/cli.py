@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import sys
 from pathlib import Path
 
 from . import __version__
@@ -25,10 +24,14 @@ def _client_from_env(
 
 
 def _status(state: ShellState) -> dict[str, str]:
+    connected = state.connection.client() is not None
     return {
         "session": state.session.id,
         "mode": state.session.mode,
-        "provider": state.connection.provider or "(config directa)",
+        "provider": (
+            state.connection.provider
+            or ("(config directa)" if connected else "(sin conexión)")
+        ),
         "model": state.connection.model or "(sin modelo)",
         "cwd": state.session.cwd,
         "turnos": len(state.session.turnos),
@@ -37,18 +40,25 @@ def _status(state: ShellState) -> dict[str, str]:
 
 
 def _banner(
-    session: Session, registry: Registry, session_path: Path, view
+    session: Session,
+    registry: Registry,
+    session_path: Path,
+    view,
+    connection: Connection | None = None,
 ) -> None:
-    view.banner(
-        [
-            f"Yoke {__version__}",
-            f"sesión: {session.id}  {session_path}",
-            f"cwd: {session.cwd}",
-            f"operador: IA ({session.model})  modo: {session.mode}",
-            "herramientas: " + ", ".join(m.name for m in registry.active()),
-            "escribí /help para comandos; /quit para salir.\n",
-        ]
-    )
+    lines = [
+        f"Yoke {__version__}",
+        f"sesión: {session.id}  {session_path}",
+        f"cwd: {session.cwd}",
+        f"operador: IA ({session.model or 'sin modelo'})  modo: {session.mode}",
+        "herramientas: " + ", ".join(m.name for m in registry.active()),
+    ]
+    if connection is not None and connection.client() is None:
+        lines.append(
+            "sin conexión: usá /provider y /model para configurar el operador IA."
+        )
+    lines.append("escribí /help para comandos; /quit para salir.\n")
+    view.banner(lines)
 
 
 def _process_line(
@@ -158,14 +168,6 @@ def main(argv: list[str] | None = None) -> int:
     registry = Registry(store)
     connection = connection_from_env(store, session)
     live_client = LiveClient(connection)
-    if connection.client() is None:
-        print(
-            "Operador IA sin configuración: definí YOKE_API_KEY y "
-            "YOKE_MODEL, o usá /provider y /model.",
-            file=sys.stderr,
-        )
-        return 2
-
     gate = TerminalGate()
     state = ShellState(
         store=store,
@@ -197,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         def _attach(tui_view):
             state.io = tui_view
             gate.view = tui_view
-            _banner(session, registry, state.session_path, tui_view)
+            _banner(session, registry, state.session_path, tui_view, connection)
             return _repl(state, live_client)
 
         result = run_tui(_attach)
@@ -207,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
         plain = PlainView()
         state.io = plain
         gate.view = plain
-        _banner(session, registry, state.session_path, plain)
+        _banner(session, registry, state.session_path, plain, connection)
         _repl(state, live_client)
 
     session.save(state.session_path)

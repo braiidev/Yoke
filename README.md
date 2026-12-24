@@ -26,7 +26,10 @@ python3 -m yoke --session ~/.local/share/yoke/sessions/<id>.json
 
 Si hay `api_key` y `model` guardados en sqlite, no hace falta exportar nada:
 la precedencia al arrancar es `YOKE_* > sqlite > default`. Sin ninguno de los
-dos, el REPL sale con código 2 y pide configurar `/provider` y `/model`.
+dos, el REPL igual arranca con `(sin conexión)` en el banner y la barra de
+estado, y permite configurar `/provider` y `/model` en caliente en esa misma
+sesión; un mensaje antes de configurar devuelve un `Error:` controlado sin
+cortar el proceso.
 
 ## Interfaz
 

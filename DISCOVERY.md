@@ -14,8 +14,10 @@ estado ni identidad propia; **Yoke construye el contexto de cada llamada** y
 resuelve todo lo que no es redactar.
 
 El operador es siempre IA; la persona queda en la puerta humana (HITL) para
-aprobar o rechazar acciones. Sin `api_key` ni `model` configurados el REPL sale
-con código 2.
+aprobar o rechazar acciones. Sin `api_key` ni `model` configurados el REPL
+arranca igual marcando `(sin conexión)` para poder registrar un proveedor con
+`/provider` y `/model` en la primera sesión; un turno sin operador falla con
+`ModelError` controlado.
 
 ## 2. Principios
 
