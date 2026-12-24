@@ -9,7 +9,7 @@ from yoke.connection import Connection, LiveClient, mask_key
 from yoke.db import DEFAULT_BASE_URL, Config, Provider, Store
 from yoke.gate import ScriptedGate
 from yoke.menus import ScriptedIO, ShellState, dispatch
-from yoke.models import Accion, Turno
+from yoke.models import Accion, Risk, Turno
 from yoke.operators import ModelError
 from yoke.registry import Registry
 from yoke.session import Session, default_session_dir
@@ -356,8 +356,58 @@ class MenusTest(unittest.TestCase):
         result = dispatch(self.state, "tools", "extra")
         self.assertEqual(result, "ok")
         self.assertIn("sin argumentos", self.io.text())
-        self.assertIn("- bash [exec]", self.io.text())
+        self.assertRegex(self.io.text(), rf"\[\d+\] bash \[exec\]")
         self.assertEqual(dispatch(self.state, "quit"), "quit")
+
+    def test_tools_crud_roundtrip_and_hot_reload(self) -> None:
+        self.io.answers = [
+            "agregar",
+            "git",
+            "Estado del repositorio",
+            "read",
+            '{"type":"object","properties":{}}',
+            '["git","repo"]',
+            "seleccionar",
+            "git",
+            "volver",
+        ]
+        dispatch(self.state, "tools")
+        text = self.io.text()
+        self.assertIn("[OK] herramienta agregada: git", text)
+        self.assertIn("Sin handler", text)
+        self.assertIn("actual: * git", text)
+        self.assertRegex(text, r"\* \[7\] git \[read\]")
+        self.assertEqual(self.registry.get("git").description, "Estado del repositorio")
+        self.assertEqual(self.registry.get("git").tags, ("git", "repo"))
+        self.assertIn("git", [t.name for t in self.registry.discover("git")])
+
+        self.io.output.clear()
+        self.io.answers = ["editar", "git", "", "exec", "", '["vcs"]', "volver"]
+        dispatch(self.state, "tools")
+        self.assertIn("[OK] herramienta actualizada: git", self.io.text())
+        self.assertEqual(self.registry.get("git").risk, Risk.EXEC)
+        self.assertEqual(self.registry.get("git").tags, ("vcs",))
+
+        self.io.output.clear()
+        self.io.answers = ["eliminar", "git", "confirmar", "volver"]
+        dispatch(self.state, "tools")
+        self.assertIn("[OK] herramienta eliminada: git", self.io.text())
+        self.assertIsNone(self.registry.get("git"))
+
+    def test_tools_protect_bootstrap_and_validate_json(self) -> None:
+        self.io.answers = ["editar", "bash", "volver"]
+        dispatch(self.state, "tools")
+        self.assertIn("predeterminadas no se modifican", self.io.text())
+        self.io.output.clear()
+        self.io.answers = ["eliminar", "bash", "volver"]
+        dispatch(self.state, "tools")
+        self.assertIn("predeterminadas no se eliminan", self.io.text())
+        self.assertIsNotNone(self.registry.get("bash"))
+        self.io.output.clear()
+        self.io.answers = ["agregar", "otra", "desc", "net", "{mal", "volver"]
+        dispatch(self.state, "tools")
+        self.assertIn("JSON inválido", self.io.text())
+        self.assertIsNone(self.registry.get("otra"))
 
     def test_live_client_uses_hot_swapped_connection(self) -> None:
         self.connection.base_url = "https://a/v1"

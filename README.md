@@ -39,8 +39,9 @@ dos, el REPL sale con código 2 y pide configurar `/provider` y `/model`.
 - **6 herramientas** en sqlite (`read`, `write`, `edit`, `search`, `list`,
   `bash`), editables sin tocar código; `search` devuelve `N coincidencias` +
   detalle. El catálogo y los `tags` se editan en la tabla `tools` de
-  `~/.local/share/yoke/yoke.db`. Agregar una 7ª fila la hace visible, pero su
-  ejecución requiere un handler en `yoke/tools.py`.
+  `~/.local/share/yoke/yoke.db` (o desde `/tools`; las 6 predeterminadas quedan
+  protegidas). Agregar una 7ª fila la hace visible, pero su ejecución requiere un
+  handler en `yoke/tools.py`.
 - **Aprobación por `risk`:** en `manual` toda acción pide confirmación; en
   `automatic` se preaprueban `READ` y `WRITE`, y piden `EXEC` y `NET` (por
   eso `bash`, `risk=exec`, pide en automático; cambiar su `risk` en sqlite
@@ -58,7 +59,7 @@ cada uno consume su propio `volver` (incluidos los de solo lectura):
 | Comando | Qué hace |
 |---|---|
 | `/help` | Ayuda y regla de aprobación |
-| `/tools` | Catálogo activo (nombre, `risk`, descripción) |
+| `/tools` | Todas las tools con `*` en la seleccionada; seleccionar / agregar / editar / eliminar (las 6 predeterminadas no se modifican ni eliminan) |
 | `/discover` | Pide texto y busca por nombre, descripción, `tags` y parámetros |
 | `/mode` | Elige `manual` / `automatic` |
 | `/provider` | CRUD de proveedores y selección en caliente (nombre, `base_url`, `api_key`, `effort`) |

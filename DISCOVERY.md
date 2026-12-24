@@ -110,9 +110,17 @@ Humanizador recibe ese estado y ese texto, no una inferencia sobre «ok».
 en sqlite aparece de inmediato en `/tools`, `/discover`, en el catálogo del
 Selector y en la política de aprobación.
 
-Límite conocido: agregar una fila a `tools` la hace visible y seleccionable,
-pero `yoke/tools.py:execute` solo despacha las 6 implementadas; una 7ª devuelve
-`ToolError("Herramienta no implementada: <nombre>")` registrado como `error`.
+`/tools` ofrece CRUD completo sobre `tools` (`seleccionar / agregar / editar /
+eliminar`) con la regla de lista única (`* [n]` en la seleccionada). Las 6
+predeterminadas (`read`, `write`, `edit`, `search`, `list`, `bash`) son
+inmutables desde la vista y desde `Store.save_tool`/`delete_tool`: no se editan
+ni eliminan (su `risk` sigue siendo editable en sqlite, como antes). Toda
+selección/edición/baja aplica en caliente y persiste.
+
+Límite conocido (avisado en la propia vista): una fila nueva solo registra el
+catálogo; `yoke/tools.py:execute` solo despacha las 6 implementadas, así que si
+el Selector elige una 7ª devuelve `ToolError("Herramienta no implementada:
+<nombre>")` registrado como `error`.
 
 `/discover` hace búsqueda léxica con puntaje sobre nombre, descripción, `tags` y
 `parameters`; `/tools` lista todo sin filtro. Ninguno ejecuta nada.
@@ -222,7 +230,7 @@ dependencias; v3 será **puro estilismo** sobre la misma lógica/estado.
 | Comando | Submenú / efecto |
 |---|---|
 | `/help` | Lista de comandos y regla de aprobación |
-| `/tools` | Catálogo activo (`nombre [risk]: descripción`) |
+| `/tools` | Todas las tools con `*` en la seleccionada; seleccionar / agregar / editar / eliminar, con las 6 predeterminadas protegidas |
 | `/discover` | Pide texto y muestra coincidencias; registra evento `discovery` |
 | `/mode` | `manual` / `automatic` en caliente, persiste en sesión |
 | `/provider` | Muestra actual `*`, lista y CRUD: seleccionar / agregar / editar / eliminar. `api_key` enmascarada (`****` + últimos 4). No se elimina el activo. Activar = hot-swap de url/key/effort + persistencia |
@@ -249,8 +257,8 @@ Fallback al activar provider: `last_model` del provider → primer modelo de
   `9a5fcb855e84`: clasificación del código de retorno de `bash`, submenús que
   consumen `volver`, limpieza de ANSI, `session.turn` por turno del modelo y
   key única en `providers`/`config`. La confirmación sigue en texto hasta v3.
-- CRUD de `tools` y evaluación de `discover`/selector (`v0.10.0`), validación de
-  argumentos (`v0.11.0`) y planes degradados (`v0.12.0`) siguen en la cola.
+- Evaluación de `discover`/selector (`v0.12.0`), validación de argumentos
+  (`v0.13.0`) y planes degradados (`v0.14.0`) siguen en la cola.
 
 ## 11. Método y nombres
 

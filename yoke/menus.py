@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -10,18 +11,20 @@ from .connection import (
     set_effort,
     set_model,
 )
-from .db import Provider, Store
+from .db import BOOTSTRAP_TOOL_NAMES, Provider, Store
 from .gate import TerminalGate
+from .models import Risk, ToolManifest
 from .operators import ModelError, fetch_models
 from .registry import Registry
 from .session import Session, default_session_dir
 
 EFFORTS = ("none", "low", "medium", "high")
+RISKS = tuple(risk.value for risk in Risk)
 
 HELP = """\
 Comandos (sin argumentos; cada uno abre su submenú):
   /help       lista de comandos
-  /tools      catálogo de herramientas (sqlite)
+  /tools      catálogo de herramientas (CRUD en sqlite)
   /discover   búsqueda léxica de herramientas
   /mode       política de aprobación (manual / automatic)
   /provider   gestionar proveedores y conexión
@@ -217,12 +220,198 @@ def menu_help(state: ShellState) -> None:
     _menu(state, "/help", [], [HELP.strip()])
 
 
-def menu_tools(state: ShellState) -> None:
+def _tool_lines(tools: list[ToolManifest], selected: str | None) -> list[str]:
     lines = [
-        f"  - {manifest.name} [{manifest.risk.value}]: {manifest.description}"
-        for manifest in state.registry.active()
+        f"  actual: {'* ' + selected if selected else '(ninguna)'}",
+        f"  {len(tools)} herramientas en sqlite (predeterminadas: inmutables)",
     ]
-    _menu(state, "/tools", [], lines)
+    for index, manifest in enumerate(tools, 1):
+        mark = "*" if manifest.name == selected else " "
+        lines.append(
+            f"  {mark} [{index}] {manifest.name} [{manifest.risk.value}]: "
+            f"{manifest.description}"
+        )
+    lines.append(
+        "  Aviso: una fila nueva solo registra el catálogo; sin handler en "
+        "yoke/tools.py su ejecución dará error."
+    )
+    return lines
+
+
+def _parse_json_field(
+    raw: str, fallback, expected: type
+) -> tuple[object | None, str | None]:
+    if not raw.strip():
+        return fallback, None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return None, f"JSON inválido: {exc}"
+    if not isinstance(value, expected):
+        kind = "objeto" if expected is dict else "lista"
+        return None, f"Se esperaba un {kind} JSON."
+    return value, None
+
+
+def _add_tool(state: ShellState, tools: list[ToolManifest]) -> str | None:
+    name = _ask(state, "  nombre (vacío para cancelar): ")
+    if not name:
+        return None
+    if any(manifest.name == name for manifest in tools):
+        _line(state, "  Esa herramienta ya existe.")
+        return None
+    description = _ask(state, "  descripción (vacío para cancelar): ")
+    if not description:
+        return None
+    risk = _ask(state, "  risk [read] (read/write/exec/net): ").lower() or "read"
+    if risk not in RISKS:
+        _line(state, "  Risk inválido.")
+        return None
+    params, error = _parse_json_field(
+        _ask(state, "  parameters JSON (Enter = {}): "), {}, dict
+    )
+    if error:
+        _line(state, f"  {error}")
+        return None
+    tags, error = _parse_json_field(
+        _ask(state, "  tags JSON (Enter = []): "), [], list
+    )
+    if error:
+        _line(state, f"  {error}")
+        return None
+    if not all(isinstance(tag, str) for tag in tags):
+        _line(state, "  tags debe ser una lista de strings.")
+        return None
+    try:
+        state.store.save_tool(
+            ToolManifest(
+                name=name,
+                description=description,
+                risk=Risk(risk),
+                parameters=params,
+                tags=tuple(tags),
+            )
+        )
+    except ValueError as exc:
+        _line(state, f"  {exc}")
+        return None
+    _line(state, f"  [OK] herramienta agregada: {name}")
+    _line(state, "  Sin handler en yoke/tools.py: si el Selector la elige dará error.")
+    return name
+
+
+def _edit_tool(state: ShellState, tools: list[ToolManifest]) -> None:
+    name = _pick(
+        state,
+        "  nombre o número a editar (vacío para volver): ",
+        [manifest.name for manifest in tools],
+    )
+    if not name:
+        return
+    if name in BOOTSTRAP_TOOL_NAMES:
+        _line(state, "  Las herramientas predeterminadas no se modifican.")
+        return
+    current = state.store.get_tool(name)
+    if current is None:
+        _line(state, "  Herramienta inexistente.")
+        return
+    description = _ask(state, "  descripción (Enter mantiene): ") or current.description
+    raw_risk = _ask(state, f"  risk [{current.risk.value}] (Enter mantiene): ").lower()
+    if raw_risk and raw_risk not in RISKS:
+        _line(state, "  Risk inválido; se mantiene el actual.")
+        return
+    risk = Risk(raw_risk) if raw_risk else current.risk
+    params, error = _parse_json_field(
+        _ask(state, "  parameters JSON (Enter mantiene): "), current.parameters, dict
+    )
+    if error:
+        _line(state, f"  {error}")
+        return
+    tags, error = _parse_json_field(
+        _ask(state, "  tags JSON (Enter mantiene, '[]' vacía): "),
+        list(current.tags),
+        list,
+    )
+    if error:
+        _line(state, f"  {error}")
+        return
+    if not all(isinstance(tag, str) for tag in tags):
+        _line(state, "  tags debe ser una lista de strings.")
+        return
+    state.store.save_tool(
+        ToolManifest(
+            name=name,
+            description=description,
+            risk=risk,
+            parameters=params,
+            tags=tuple(tags),
+        )
+    )
+    _line(state, f"  [OK] herramienta actualizada: {name}")
+
+
+def _delete_tool(state: ShellState, tools: list[ToolManifest]) -> str | None:
+    name = _pick(
+        state,
+        "  nombre o número a eliminar (vacío para volver): ",
+        [manifest.name for manifest in tools],
+    )
+    if not name:
+        return None
+    if name in BOOTSTRAP_TOOL_NAMES:
+        _line(state, "  Las herramientas predeterminadas no se eliminan.")
+        return None
+    choice = _menu(
+        state,
+        "/tools · eliminar",
+        [("confirmar", "confirmar")],
+        [f"  se eliminará {name} del catálogo (execution_log no se borra)"],
+    )
+    if choice != "confirmar":
+        return None
+    if state.store.delete_tool(name):
+        _line(state, f"  [OK] herramienta eliminada: {name}")
+        return name
+    _line(state, "  Herramienta inexistente.")
+    return None
+
+
+def menu_tools(state: ShellState) -> None:
+    selected: str | None = None
+    while True:
+        tools = state.registry.active()
+        choice = _menu(
+            state,
+            "/tools",
+            [
+                ("seleccionar", "seleccionar"),
+                ("agregar", "agregar"),
+                ("editar", "editar"),
+                ("eliminar", "eliminar"),
+            ],
+            _tool_lines(tools, selected),
+            current=selected,
+        )
+        if choice is None:
+            return
+        if choice == "seleccionar":
+            picked = _pick(
+                state,
+                "  nombre o número a seleccionar (vacío para volver): ",
+                [manifest.name for manifest in tools],
+            )
+            if picked:
+                selected = picked
+        elif choice == "agregar":
+            added = _add_tool(state, tools)
+            if added:
+                selected = added
+        elif choice == "editar":
+            _edit_tool(state, tools)
+        elif choice == "eliminar":
+            removed = _delete_tool(state, tools)
+            if removed and removed == selected:
+                selected = None
 
 
 def menu_discover(state: ShellState) -> None:

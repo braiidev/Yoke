@@ -137,6 +137,7 @@ BOOTSTRAP_TOOLS: tuple[dict, ...] = (
         "tags": ["ejecutar", "comando", "shell", "terminal"],
     },
 )
+BOOTSTRAP_TOOL_NAMES = frozenset(tool["nombre"] for tool in BOOTSTRAP_TOOLS)
 
 
 @dataclass
@@ -402,6 +403,39 @@ class Store:
                 (name,),
             ).fetchone()
         return self._manifest(row) if row is not None else None
+
+    def save_tool(self, manifest: ToolManifest) -> None:
+        """Alta/edición del catálogo declarativo; las 6 predeterminadas son inmutables."""
+        if manifest.name in BOOTSTRAP_TOOL_NAMES:
+            raise ValueError(
+                f"Las herramientas predeterminadas no se modifican: {manifest.name}"
+            )
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT INTO tools "
+                "(nombre, descripcion, risk, parameters, tags) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(nombre) DO UPDATE SET "
+                "descripcion=excluded.descripcion, risk=excluded.risk, "
+                "parameters=excluded.parameters, tags=excluded.tags",
+                (
+                    manifest.name,
+                    manifest.description,
+                    manifest.risk.value,
+                    json.dumps(manifest.parameters, ensure_ascii=False),
+                    json.dumps(list(manifest.tags), ensure_ascii=False),
+                ),
+            )
+
+    def delete_tool(self, name: str) -> bool:
+        """Baja del catálogo; las 6 predeterminadas son inmutables."""
+        if name in BOOTSTRAP_TOOL_NAMES:
+            raise ValueError(
+                f"Las herramientas predeterminadas no se eliminan: {name}"
+            )
+        with self._connection() as conn:
+            cursor = conn.execute("DELETE FROM tools WHERE nombre = ?", (name,))
+            return cursor.rowcount > 0
 
     def discover(self, query: str) -> list[ToolManifest]:
         tokens = [t for t in _words(query) if t]

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from yoke.db import Config, Provider, Store
-from yoke.models import Risk
+from yoke.models import Risk, ToolManifest
 
 
 class StoreTest(unittest.TestCase):
@@ -49,6 +49,29 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.get_tool("bash").tags, ("ejecutar", "comando", "shell", "terminal"))
         self.assertEqual(self.store.get_tool("search").tags, ("buscar", "grep", "texto", "archivo", "directorio"))
         self.assertIn("ls", self.store.get_tool("list").tags)
+
+    def test_save_and_delete_custom_tool(self) -> None:
+        manifest = ToolManifest(
+            name="git",
+            description="Estado del repositorio",
+            parameters={"type": "object"},
+            risk=Risk.READ,
+            tags=("git", "repo"),
+        )
+        self.store.save_tool(manifest)
+        self.assertEqual(self.store.get_tool("git"), manifest)
+        self.assertTrue(self.store.delete_tool("git"))
+        self.assertIsNone(self.store.get_tool("git"))
+        self.assertFalse(self.store.delete_tool("git"))
+
+    def test_bootstrap_tools_are_immutable_via_store(self) -> None:
+        with self.assertRaises(ValueError):
+            self.store.save_tool(
+                ToolManifest("bash", "otra", {}, Risk.READ)
+            )
+        with self.assertRaises(ValueError):
+            self.store.delete_tool("bash")
+        self.assertEqual(self.store.get_tool("bash").risk, Risk.EXEC)
 
     def test_catalog_edit_survives_new_store(self) -> None:
         with sqlite3.connect(self.path) as conn:
