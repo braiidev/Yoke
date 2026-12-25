@@ -863,6 +863,12 @@ class CursesView(MenuIO):
             if 0 <= row_idx < total:
                 text, style = rows[row_idx]
                 self._put(y, 1, text, self._attr(style))
+        # Indicador de posición de scroll (solo cuando hay contenido arriba).
+        if offset > 0 and height > 0:
+            indicator = f" ↑ {offset} línea{'s' if offset != 1 else ''} arriba · RePg/ReAv o Ctrl+B/F "
+            indicator = indicator[: max(0, cols - 2)]
+            x = max(1, cols - len(indicator) - 1)
+            self._put(top, x, indicator, self._attr("muted"))
 
     def _draw_prompt(
         self, z3_top: int, lines: int, cols: int, edit: _LineEdit | None,
@@ -881,7 +887,7 @@ class CursesView(MenuIO):
             if role == "menu" and hidden:
                 hint += f" · RePg/ReAv panel ({hidden} filas)"
             elif role != "menu":
-                hint += " · RePg/ReAv historial"
+                hint += " · RePg/ReAv/Ctrl+B/F historial"
         self._put(lines - 1, 0, " " * (cols - 1))
         self._put(lines - 1, 0, self._hint(hint), self._attr("muted"))
 
@@ -1289,19 +1295,28 @@ class CursesView(MenuIO):
                 self._help_open = True
                 self._help_scroll = 0
                 continue
-            # RePg/ReAv en prompt/campo (sin sugerencias): desplaza transcripción Z1.
-            if (
-                not menu
-                and not matches
-                and curses is not None
-                and key in (curses.KEY_PPAGE, curses.KEY_NPAGE)
-            ):
+            # Scroll Z1 (transcripción): RePg/ReAv y Ctrl+B/Ctrl+F.
+            # ↑/↓ quedan reservados para historial del prompt.
+            scroll_keys = {getattr(curses, 'KEY_PPAGE', None), getattr(curses, 'KEY_NPAGE', None), '\x02', '\x06'}
+            is_scroll = key in scroll_keys
+            # hidden solo existe en el flujo de menú; calcularlo seguro acá.
+            _hidden = 0
+            if menu:
+                try:
+                    _, _, _, _, _, _kind, _payload = self._layout(edit, matches)
+                    _hidden = _payload[2] if _kind == "panel" else 0  # type: ignore[index]
+                except Exception:
+                    _hidden = 0
+            panel_owns_page = menu and _hidden and key in (getattr(curses, 'KEY_PPAGE', None), getattr(curses, 'KEY_NPAGE', None))
+            pick_owns_page = pick and not edit.buffer and items and key in (getattr(curses, 'KEY_PPAGE', None), getattr(curses, 'KEY_NPAGE', None))
+            if is_scroll and not matches and not panel_owns_page and not pick_owns_page:
                 lines, cols = self._stdscr.getmaxyx()
                 _, _, _, z2_height, _, _, _ = self._layout(edit, matches)
                 z1_height = max(1, (lines - 3 - z2_height) - 4)
                 max_scroll = max(0, len(self._transcript_rows(cols)) - z1_height)
                 page = max(1, z1_height - 1)
-                delta = page if key == curses.KEY_PPAGE else -page
+                going_up = key in (getattr(curses, 'KEY_PPAGE', None), '\x02')
+                delta = page if going_up else -page
                 self._scroll = max(0, min(max_scroll, self._scroll + delta))
                 continue
             if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER):
