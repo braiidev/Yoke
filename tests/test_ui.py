@@ -836,7 +836,10 @@ class ViewsTest(unittest.TestCase):
         view.live("[INFO] dos")
         view.live("[INFO] tres")
         rows = view._transcript_rows(80)
-        self.assertEqual([text for text, _ in rows], ["● [INFO] dos", "● [INFO] tres"])
+        self.assertEqual(
+            ["".join(text for text, _ in row) for row in rows],
+            ["● [INFO] dos", "● [INFO] tres"],
+        )
 
         commands = sorted("/" + name for name in (*MENUS, "quit", "exit"))
         screen2 = _FakeWindow(keys=["/", "\n"])
@@ -1265,18 +1268,76 @@ class ViewsTest(unittest.TestCase):
         rows = view._transcript_rows(80)
         dividers = [
             (i, text, style)
-            for i, (text, style) in enumerate(rows)
+            for i, row in enumerate(rows)
+            for text, style in row
             if set(text) == {"─"}
         ]
         self.assertEqual(dividers, [(3, "─" * 78, "response")])
-        self.assertEqual(rows[1], ("❯ Ponte modo ingeniería", ""))
-        self.assertEqual(rows[2], ("↳ respuesta del modelo", "response"))
-        self.assertEqual(rows[4], ("❯ Otra consulta", ""))
+        self.assertEqual(rows[1], [("❯ Ponte modo ingeniería", "")])
+        self.assertEqual(rows[2], [("↳ respuesta del modelo", "response")])
+        self.assertEqual(rows[4], [("❯ Otra consulta", "")])
         self.assertEqual(len(view.transcript), 4)  # sin mutar el transcript
         view.render()
         self.assertIn("─" * 78, _drawn(screen))
         view._unicode = False
-        self.assertIn(("-" * 78, "response"), view._transcript_rows(80))
+        self.assertIn([("-" * 78, "response")], view._transcript_rows(80))
+
+    def test_z1_renders_markdown_and_scrolls_long_response(self):
+        screen = _FakeWindow(
+            lines=14,
+            cols=60,
+            keys=[curses.KEY_PPAGE, curses.KEY_PPAGE, curses.KEY_NPAGE, curses.KEY_NPAGE, "\x1b"],
+        )
+        view = _view(screen)
+        md = (
+            "# Encabezado\n\n**fuerte** y `codigo`\n\n- uno\n- dos\n\n"
+            "```\nx = 1\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+            + "texto largo " * 30
+        )
+        view.live("> consulta", "")
+        view.live(md, "response")
+        before = list(view.transcript)
+        rows = view._transcript_rows(60)
+        self.assertGreater(len(rows), 15)
+        self.assertTrue(all("\n" not in part for row in rows for part, _ in row))
+        self.assertTrue(all(len("".join(t for t, _ in row)) <= 58 for row in rows))
+        flat_styles = {style for row in rows for _, style in row}
+        for style in ("md_heading", "md_bold", "md_code", "md_list", "md_table"):
+            self.assertIn(style, flat_styles)
+
+        frames = []
+        original_render = view.render
+
+        def capture(*args, **kwargs):
+            original_render(*args, **kwargs)
+            frames.append(_drawn(screen))
+
+        view.render = capture
+        view.read_line("> ")
+        self.assertEqual(view.transcript, before)  # sin mutar el texto original
+        self.assertEqual(len(frames), 5)  # inicial + 2 RePg + 2 ReAv
+        self.assertNotIn("Encabezado", frames[0])  # arranca al final
+        self.assertNotIn("líneas arriba", frames[0])
+        self.assertIn("Encabezado", frames[2])  # RePg descubre el inicio
+        self.assertIn("fuerte", frames[2])
+        self.assertIn("codigo", frames[2])
+        self.assertIn("12 líneas arriba", frames[2])
+        self.assertIn("texto largo", frames[-1])  # ReAv vuelve al final
+        self.assertEqual(view._scroll, 0)
+
+        view.render = original_render
+        view.render()
+        heading_attr = view._attr("md_heading")
+        self.assertTrue(heading_attr & (curses.A_BOLD | curses.A_UNDERLINE))
+
+    def test_markdown_only_applies_to_response_rows(self):
+        screen = _FakeWindow(cols=80)
+        view = _view(screen)
+        view.live("[OK] **texto literal** y `codigo`")
+        view.live("**fuerte**", "response")
+        rows = view._transcript_rows(80)
+        self.assertEqual(rows[0], [("● [OK] **texto literal** y `codigo`", "ok")])
+        self.assertIn("md_bold", [style for _, style in rows[1]])
 
     def test_clear_panel_empties_only_z2(self):
         screen = _FakeWindow(cols=80)

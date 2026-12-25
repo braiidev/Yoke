@@ -33,6 +33,15 @@ gesto de edición salvo en `/config`. `cwd` → `path` es solo rotulación; `/cd
 cambia `session.cwd` (ámbito de tools, `bash` y reapertura), sin `os.chdir` ni
 cambio de `default_cwd`. `/history` Enter = ver pareja Q&A completa sin truncar.
 `/session` incorpora nombre opcional al crear y acción renombrar.
+Acuerdo Z1 + campos (2026-12-25, artefacto de diseño aprobado): Z1 parte las
+respuestas por línea y renderiza Markdown completo (títulos, negrita, cursiva,
+código, bloques, listas y tablas) solo en filas `response`, sin mutar
+`transcript` ni el historial; scroll con `RePg/ReAv` y `Ctrl+B/F`. Criterio
+único de campos `elegir`/`rotar`/`escribir` sobre `InlineField`, sin
+enumeraciones escritas a mano ni claves internas, con error persistente y `[OK]`
+sin cerrar el submenú; todo formulario pasa a Z2 (filas navegables como
+`/config`), Z3 queda para el prompt principal y la entrada acotada. Inventario
+de comandos → zonas → criterio y desglose en `v0.35.0`/`v0.36.0`/`v0.37.0`.
 
 ## Decisiones
 v0.0.0 - cerrado - Fase 0: descubrimiento homologado y repo inicial - Contrato, método y arquitectura en `DISCOVERY.md`; VERDE 2026-12-22; tag `v0.0.0`.
@@ -69,6 +78,9 @@ v0.28.1 - cerrado - Barrido final: limpiar `ResourceWarning` y estado del TODO -
 v0.29.0 - cerrado - /config conductual y paletas - 11 ajustes persistidos en sqlite (historial/sesiones, aprobación/seguridad, red/rendimiento, límites TUI) + `show_commands_in_z1`; 4 paletas (classic/dusk/contrast/mono) con hex 256 y fallback Clásico de 8 colores si COLORS<=16, ancla `alerta`=amarillo soportada; símbolos fijos y `[INFO]` solo en notas explícitas, diálogo sin marcador ni color (eco `text`, respuesta `response` tenue); Z0 en 2 líneas (`Yoke v… | sesión: … | proveedor: modelo` y `cwd | turnos`), saludo `Yoke está listo, ¿que hacemos hoy?` y modo solo en Z3 `[manual] >`/`[auto] >`; NO_COLOR y env ganan; acuerdo visual de `index.html` y `peticion.md`; 168 tests OK; VERDE usuario 2026-12-25; tag `v0.29.0`.
 v0.30.0 - cerrado - Iconos opcionales en Z1 y Z0 de una fila - `show_icons` (on por defecto, en caliente vía `/config` opción 13, override `YOKE_ICONS`, y off automático si la terminal no es UTF-8); iconos `❯` (pedido, en `info`), `↳` (respuesta tenue) y `▶ ● ■ ▲ ⊘ ◆ ●` delante de los `[TAG]` sin cambiar símbolos ni textos; Z0 en una sola fila con prioridad del bloque izquierdo y truncado por la derecha (`cwd | turnos`), separador en fila 1 y una fila más para Z1; paletas y Z3 intactos; 172 tests OK; VERDE usuario 2026-12-25; tag `v0.30.0`.
 v0.21.0 - cerrado - Ayuda contextual, `/help` y barras de entidad - Z3 hints con acción/modo + prompt real (`Enter/Esc`), etiquetas contextuales (`seleccioná`/buscar/nombre/...), sin escritura en menú/pick; `/model` normalizado y selecciona al Enter; barras de entidad con `agregar/crear/ingresar/Nueva` navegable aun con fila seleccionada; sin literal `(del seleccionado)` en `/discover`; reabre última sesión del mismo cwd y restaura historial en Z1; fix scroll Z1 (limpieza de frame + RePg/ReAv historial); VERDE usuario.
+v0.35.0 - cerrado - Z1 sin truncado y Markdown completo - Partir saltos de línea en filas reales, corregir `max_scroll` y renderizar títulos, negrita, cursiva, código, bloques, listas y tablas solo en respuestas `response`, sin tocar `transcript` ni historial; 201 tests OK; VERDE usuario 2026-12-25; tag `v0.35.0`.
+v0.36.0 - pendiente - Criterio único de campos y formularios en Z2 - `elegir`/`rotar`/`escribir` sobre `InlineField`, errores persistentes y `[OK]` sin cerrar submenú; `/tools`, `/provider`, `/effort` y resto de vistas enumeradas.
+v0.37.0 - pendiente - Z2 legible sin truncado - `_panel_rows` con wrap en lugar de `…` y `_detail_lines`/`_show_pair` ligados al ancho real de Z2.
 v0.34.0 - cerrado - `/clear` y divisor tenue entre parejas Z1 - `/clear` vacía solo Z2 (`clear_panel`) sin borrar Z1 ni historial, aviso en Z3; regla `─` dibujada antes de cada pedido `❯` desde el segundo sin mutar `transcript`; 193 tests OK; VERDE usuario 2026-12-25; tag `v0.34.0`.
 v0.33.0 - cerrado - `/cd`, leyenda `path` y Tab de rutas - `cd` valida directorio existente y actualiza `session.cwd` (sin `os.chdir` ni tocar `default_cwd`); `cwd` → `path` en Z0, modal y vistas; `path_completions` (`yoke/paths.py`) en campos `ruta:` y tras `/cd`; 190 tests OK; VERDE usuario 2026-12-25; tag `v0.33.0`.
 v0.32.0 - cerrado - Limpieza y alineación de vistas existentes - `/effort` sin línea `actual:`; `/help` sin muletas ni `gobernado por risk`; `/tools` sin `actual: (ninguna)` ni `en sqlite`, `cantidad: N` y detalle en español; `/provider` sin snake_case y cabecera alineada; `/session` con nombre opcional + renombrar; `/history` Enter = pareja Q&A completa sin truncar; 184 tests OK; VERDE usuario 2026-12-25; tag `v0.32.0`.

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from . import __version__, menus
 from .db import Config
+from .md import render_markdown
 from .menus import MenuIO
 from .models import Proposal
 from .palettes import PALETTE_NAMES, canonical_token, effective_palette
@@ -326,14 +327,32 @@ class CursesView(MenuIO):
                     pass
             self._pairs[token] = bits
 
+    _MD_BASE = {
+        "md_heading": "text",
+        "md_bold": "text",
+        "md_italic": "text",
+        "md_code": "info",
+        "md_list": "response",
+        "md_rule": "response",
+        "md_table": "text",
+        "md_table_head": "text",
+    }
+
     def _attr(self, style: str, bold: bool = False) -> int:
         if curses is None:
             return 0
-        token = canonical_token(style)
+        token = self._MD_BASE.get(style, canonical_token(style))
         attr = self._pairs.get(token, 0) if self._pairs else 0
         if bold:
             attr |= curses.A_BOLD
-        if style == "section":
+        if style == "section" or style == "md_heading":
+            attr |= curses.A_UNDERLINE
+        if style in ("md_heading", "md_bold", "md_table_head"):
+            attr |= curses.A_BOLD
+        elif style == "md_italic":
+            italic = getattr(curses, "A_ITALIC", 0)
+            attr |= italic if italic else curses.A_UNDERLINE
+        elif style == "md_code":
             attr |= curses.A_UNDERLINE
         return attr
 
@@ -385,27 +404,52 @@ class CursesView(MenuIO):
         except curses.error:
             self._put(y, 0, "-" * max(0, cols - 1))
 
-    def _transcript_rows(self, cols: int) -> list[tuple[str, str]]:
+    def _transcript_rows(self, cols: int) -> list[list[tuple[str, str]]]:
+        """Filas de Z1 como segmentos `(texto, estilo)`, partidas por línea real.
+
+        Las respuestas del modelo (`response`) se renderizan con Markdown; el
+        resto de las filas conserva su texto literal, sin `\n` embebidos.
+        """
         width = max(1, cols - 2)
         divider = (DIVIDER_CHAR if self._unicode else "-") * width
-        rows: list[tuple[str, str]] = []
+        rows: list[list[tuple[str, str]]] = []
         seen_pedido = False
         for text, style in self.transcript:
             if not text:
-                rows.append(("", style))
+                rows.append([])
                 continue
             pedido = is_pedido_echo(text, style)
             if pedido:
                 # Regla tenue antes de cada pedido nueva (salvo la primera):
                 # agrupa la pareja anterior sin mutar `transcript`.
                 if seen_pedido:
-                    rows.append((divider, "response"))
+                    rows.append([(divider, "response")])
                 seen_pedido = True
-            wrapped = textwrap.wrap(
-                text, width=width, replace_whitespace=False, drop_whitespace=False
-            ) or [""]
-            for index, part in enumerate(wrapped):
-                rows.append((part if index == 0 else "  " + part.lstrip(), style))
+            if style == "response":
+                head = ""
+                body = text
+                for prefix in (f"{RESPONSE_ICON} ", "> "):
+                    if text.startswith(prefix):
+                        head, body = prefix, text[len(prefix) :]
+                        break
+                rendered = render_markdown(
+                    body, max(1, width - len(head)), self._unicode, base=style
+                )
+                if head and rendered:
+                    first = rendered[0]
+                    if first and first[0][1] == style:
+                        rendered[0] = [(head + first[0][0], style), *first[1:]]
+                    else:
+                        rendered[0] = [(head, style), *first]
+                rows.extend(rendered or [[(head, style)]])
+                continue
+            for line in text.split("\n"):
+                wrapped = textwrap.wrap(
+                    line, width=width, replace_whitespace=False, drop_whitespace=False
+                ) or [""]
+                for index, part in enumerate(wrapped):
+                    shown = part if index == 0 else "  " + part.lstrip()
+                    rows.append([(shown, style)])
         if self.transcript_max_lines > 0:
             rows = rows[-self.transcript_max_lines :]
         return rows
@@ -674,14 +718,25 @@ class CursesView(MenuIO):
             row_idx = start + i
             self._put(y, 0, " " * (cols - 1))
             if 0 <= row_idx < total:
-                text, style = rows[row_idx]
-                prefix = f"{ECHO_ICON} "
-                if self._icons_enabled() and style in ("", "text") and text.startswith(prefix):
-                    # El `❯` del pedido va en `info`; el texto escrito sigue en `text`.
-                    self._put(y, 1, prefix, self._attr("info"))
-                    self._put(y, 1 + len(prefix), text[len(prefix):], self._attr(style))
-                else:
-                    self._put(y, 1, text, self._attr(style))
+                x = 1
+                for text, style in rows[row_idx]:
+                    if not text:
+                        continue
+                    prefix = f"{ECHO_ICON} "
+                    if (
+                        self._icons_enabled()
+                        and x == 1
+                        and style in ("", "text")
+                        and text.startswith(prefix)
+                    ):
+                        # El `❯` del pedido va en `info`; el texto escrito sigue en `text`.
+                        self._put(y, 1, prefix, self._attr("info"))
+                        self._put(y, 1 + len(prefix), text[len(prefix):], self._attr(style))
+                    else:
+                        self._put(y, x, text, self._attr(style))
+                    x += len(text)
+                    if x >= cols - 1:
+                        break
         # Indicador de posición de scroll (solo cuando hay contenido arriba).
         if offset > 0 and height > 0:
             indicator = f" ↑ {offset} línea{'s' if offset != 1 else ''} arriba · RePg/ReAv o Ctrl+B/F "
@@ -1214,8 +1269,7 @@ class CursesView(MenuIO):
             pick_owns_page = pick and not edit.buffer and items and key in (getattr(curses, 'KEY_PPAGE', None), getattr(curses, 'KEY_NPAGE', None))
             if is_scroll and not matches and not panel_owns_page and not pick_owns_page:
                 lines, cols = self._stdscr.getmaxyx()
-                _, _, _, z2_height, _, _, _ = self._layout(edit, matches)
-                z1_height = max(1, (lines - 3 - z2_height) - 4)
+                _, z1_height, _, _, _, _, _ = self._layout(edit, matches)
                 max_scroll = max(0, len(self._transcript_rows(cols)) - z1_height)
                 page = max(1, z1_height - 1)
                 going_up = key in (getattr(curses, 'KEY_PPAGE', None), '\x02')
