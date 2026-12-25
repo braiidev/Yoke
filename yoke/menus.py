@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -445,7 +446,12 @@ def menu_discover(state: ShellState) -> None:
             _line(state, "  Herramienta inexistente.")
         else:
             for manifest in results:
-                _line(state, f"  - {manifest.name}: {manifest.description}")
+                tags = ", ".join(manifest.tags) if manifest.tags else "(sin tags)"
+                _line(
+                    state,
+                    f"  - {manifest.name}: {manifest.description} "
+                    f"[risk: {manifest.risk.value}] tags: {tags}",
+                )
         choice = _menu(state, "/discover", [("buscar", "buscar")])
         if choice != "buscar":
             return
@@ -551,16 +557,23 @@ def _delete_provider(state: ShellState, providers: list[Provider]) -> None:
 
 def menu_model(state: ShellState) -> None:
     conn = state.connection
+    # Cache por visita al submenú: una sola consulta a /models aunque el panel
+    # se repinte al navegar; se renueva al volver a entrar en /model.
+    models: list[str] | None = None
+    models_error: str | None = None
     while True:
         lines = [
             f"  provider: {conn.provider or '(config directa)'}  {conn.base_url}",
             f"  current: * {conn.model or '(sin modelo)'}",
         ]
-        try:
-            models = state.models_fn(conn.base_url, conn.api_key, conn.timeout)
-        except ModelError as exc:
-            lines.append(f"  No se pudieron listar modelos: {exc}")
-            models = []
+        if models is None:
+            try:
+                models = list(state.models_fn(conn.base_url, conn.api_key, conn.timeout))
+            except ModelError as exc:
+                models_error = str(exc)
+                models = []
+        if models_error:
+            lines.append(f"  No se pudieron listar modelos: {models_error}")
         if models:
             for index, model_id in enumerate(models, 1):
                 mark = "*" if model_id == conn.model else " "
@@ -664,7 +677,26 @@ def menu_history(state: ShellState) -> None:
             )
         if turno.resultado:
             lines.append(f"      respuesta: {turno.resultado[:160]}")
-    _menu(state, "/history", [], lines)
+    choice = _menu(
+        state, "/history", [("limpiar historial", "limpiar historial")], lines
+    )
+    if choice != "limpiar historial":
+        return
+    if not _confirm(
+        state,
+        "/history · limpiar historial",
+        ["  se borrará el historial de prompt guardado (↑↓ en el prompt principal)"],
+    ):
+        return
+    try:
+        state.store.clear_prompt_history()
+    except (OSError, sqlite3.Error) as exc:
+        _line(state, f"  [WARN] No se pudo limpiar historial: {exc}")
+        return
+    memory_history = getattr(state.io, "history", None)
+    if isinstance(memory_history, list):
+        memory_history.clear()
+    _line(state, "  [OK] historial de prompt limpiado")
 
 
 def menu_new(state: ShellState) -> None:

@@ -25,7 +25,7 @@ except ImportError:  # pragma: no cover - Windows sin curses
 
 from .ui_format import (
     COMMANDS,
-    ENTITY_MENUS,
+    BAR_ACTIONS_MENUS,
     MAX_SUGGESTIONS,
     SHORTCUTS,
     TooSmall,
@@ -42,6 +42,7 @@ from .ui_format import (
     action_for_title,
     apply_completion,
     cartel_decision,
+    compact_hint,
     completions,
     focusable_indices,
     has_back,
@@ -394,7 +395,11 @@ class CursesView(MenuIO):
             if "seleccionar" in labels:
                 return [("seleccionar", "seleccionar", ""), ("volver", "volver", "")]
             return [("volver", "volver", "")]
-        if title in ENTITY_MENUS:
+        if title == "/history":
+            cmd = _opt_cmd({"limpiar historial"})
+            if cmd:
+                return [("limpiar historial", cmd, ""), ("volver", "volver", "")]
+        if title in BAR_ACTIONS_MENUS:
             # Sin filas que seleccionar: solo verbos que no requieren una entidad.
             for candidate in ("agregar", "crear", "ingresar"):
                 cmd = _opt_cmd({candidate})
@@ -617,14 +622,44 @@ class CursesView(MenuIO):
         self._put(lines - 2, 0, label + (edit.buffer if edit else ""), self._attr(""))
         if matches and edit and edit.buffer.startswith("/"):
             hint = "↑↓/RePg elegir · Enter enviar · Tab completar · Esc cerrar"
+            compact = "↑↓ elegir · Enter · Tab · Esc"
+            is_popup = True
         else:
             hint = self._context_hint or prompt_hint(role, self._unicode)
             if role == "menu" and hidden:
                 hint += f" · RePg/ReAv panel ({hidden} filas)"
             elif role != "menu":
                 hint += " · RePg/ReAv/Ctrl+B/F historial"
+            compact = compact_hint(role, self._unicode)
+            is_popup = False
+        full = self._hint(hint)
+        # En terminales angostas (< 72 columnas) conviene la ayuda corta antes
+        # que truncar la completa a mitad de palabra.
+        if len(full) <= cols - 1 or cols >= 72:
+            shown = full
+        else:
+            shown = self._hint(compact)
+            if not is_popup and self._context_hint and role != "prompt":
+                title_part = self._context_hint.split(" · ", 1)[0]
+                candidate = self._hint(f"{title_part} · {compact}")
+                if len(candidate) <= cols - 1:
+                    shown = candidate
+            if not is_popup and role == "menu" and hidden:
+                marker = f" · RePg/ReAv panel ({hidden} filas)"
+                alt = self._hint(f" · RePg/ReAv ({hidden})")
+                for extra in (marker, alt):
+                    if len(shown) + len(extra) <= cols - 1:
+                        shown += extra
+                        break
+            elif not is_popup and role != "menu":
+                marker = self._hint(" · RePg/ReAv/Ctrl+B/F historial")
+                alt = self._hint(" · RePg/ReAv")
+                for extra in (marker, alt):
+                    if len(shown) + len(extra) <= cols - 1:
+                        shown += extra
+                        break
         self._put(lines - 1, 0, " " * (cols - 1))
-        self._put(lines - 1, 0, self._hint(hint), self._attr("muted"))
+        self._put(lines - 1, 0, shown, self._attr("muted"))
 
     def _contextual_hint(self, prompt: str, menu: bool, title: str) -> str:
         """Ayuda de la última línea de Z3: acción/modo + texto real del prompt.

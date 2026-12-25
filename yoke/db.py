@@ -13,6 +13,20 @@ from .models import Risk, ToolManifest
 
 DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
 
+# Heurística conservadora para no persistir secretos en el historial del prompt:
+# ante duda, se descarta la línea (nunca se guarda un token por error).
+_SECRET_RE = re.compile(
+    r"(?i)(?:\b(?:api[_-]?key|apikey|secret|token|password|contrase[nñ]a|bearer|authorization)\b"
+    r"|\bsk-[A-Za-z0-9_-]{12,}\b"
+    r"|\bghp_[A-Za-z0-9]{20,}\b"
+    r"|\bAKIA[0-9A-Z]{16}\b)"
+)
+
+
+def looks_like_secret(text: str) -> bool:
+    """True si la línea del prompt parece contener una credencial."""
+    return bool(_SECRET_RE.search(text))
+
 # Contenido de arranque del catálogo: editable en sqlite, no código fijo.
 BOOTSTRAP_TOOLS: tuple[dict, ...] = (
     {
@@ -501,11 +515,12 @@ class Store:
                 ") ORDER BY id ASC",
                 (limit,),
             ).fetchall()
-        return [row["text"] for row in rows]
+        # Defensa en profundidad: no cargar secretos de historiales anteriores.
+        return [row["text"] for row in rows if not looks_like_secret(row["text"])]
 
     def append_prompt_history(self, text: str, *, limit: int = 500) -> None:
         value = text.strip()
-        if not value:
+        if not value or looks_like_secret(value):
             return
         with self._connection() as conn:
             last = conn.execute(
@@ -523,6 +538,11 @@ class Store:
                 ")",
                 (limit,),
             )
+
+    def clear_prompt_history(self) -> None:
+        """Borra todo el historial de prompt persistido (acción del usuario)."""
+        with self._connection() as conn:
+            conn.execute("DELETE FROM prompt_history")
 
     def executions(self, limit: int = 100) -> list[dict]:
         with self._connection() as conn:

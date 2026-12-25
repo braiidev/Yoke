@@ -251,6 +251,41 @@ class MenusTest(unittest.TestCase):
         self.assertIn("dime el clima", text)
         self.assertIn("[DEGRADADO] unsupported", text)
 
+    def test_history_clear_action(self) -> None:
+        self.store.append_prompt_history("hola")
+        memory_history = ["hola"]
+        self.io.history = memory_history
+        self.io.answers = ["limpiar historial", "volver"]
+        dispatch(self.state, "history")
+        self.assertEqual(self.store.load_prompt_history(), ["hola"])
+        self.assertEqual(memory_history, ["hola"])
+
+        self.io.answers = ["limpiar historial", "confirmar"]
+        dispatch(self.state, "history")
+        self.assertEqual(self.store.load_prompt_history(), [])
+        self.assertEqual(memory_history, [])
+        self.assertIn("[OK] historial de prompt limpiado", self.io.text())
+
+    def test_discover_shows_risk_and_tags(self) -> None:
+        self.io.answers = ["terminal", "volver"]
+        dispatch(self.state, "discover")
+        text = self.io.text()
+        self.assertIn("- bash:", text)
+        self.assertIn("[risk: exec]", text)
+        self.assertIn("tags: ejecutar, comando, shell, terminal", text)
+
+    def test_model_caches_catalog_within_submenu(self) -> None:
+        calls: list[str] = []
+
+        def counting_models(base_url: str, api_key: str, timeout: float = 60) -> list[str]:
+            calls.append(base_url)
+            return ["m1", "m2"]
+
+        self.state.models_fn = counting_models
+        self.io.answers = ["x", "volver"]  # "x" fuerza un repintado del submenú
+        dispatch(self.state, "model")
+        self.assertEqual(calls, [DEFAULT_BASE_URL])
+
     def test_config_is_yoke_only_without_credentials(self) -> None:
         self.connection.api_key = "sk-super-secreto-1234"
         self.connection.provider = "groq"

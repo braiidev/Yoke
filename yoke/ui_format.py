@@ -27,9 +27,11 @@ _DEGRADADO_RE = re.compile(r"^\s*\[DEGRADADO\]")
 _PICK_RE = re.compile(r"^\s*(nombre o número|número o id)")
 
 MAX_SUGGESTIONS = 5
-# Submenús que giran alrededor de una entidad seleccionable: sus verbos van en
-# la barra de acciones, no como filas verticales (inclusive con lista vacía).
-ENTITY_MENUS = frozenset({"/provider", "/model", "/session", "/tools", "/discover"})
+# Submenús cuyos verbos/acciones viven en la barra, no como filas `[ n ]`
+# verticales (inclusive con lista vacía).
+BAR_ACTIONS_MENUS = frozenset(
+    {"/provider", "/model", "/session", "/tools", "/discover", "/history"}
+)
 SHORTCUTS = (
     ("Zonas", "Status · Z1 transcripción · Z2 dinámica (lista/barra/popup/modal) · Z3 prompt"),
     ("Global", "Esc cancela/vuelve · Enter confirma/envía · ↑↓ navega · sin números"),
@@ -92,6 +94,18 @@ def prompt_hint(role: str, unicode_ok: bool = True) -> str:
     }
     text = hints[role]
     return text if unicode_ok else text.replace("↑↓", "arriba/abajo").replace("←→", "izq/der").replace("·", "|")
+
+
+def compact_hint(role: str, unicode_ok: bool = True) -> str:
+    """Variante corta de la ayuda de Z3 cuando el ancho no alcanza."""
+    hints = {
+        "prompt": "↑↓ hist · Tab / · ? · Ctrl+D sale",
+        "menu": "↑↓ · Enter · c/e/D · ? · Esc",
+        "pick": "↑↓ · Enter · Esc",
+        "field": "Enter · Esc · Ctrl+U",
+    }
+    text = hints[role]
+    return text if unicode_ok else text.replace("↑↓", "arriba/abajo").replace("·", "|")
 
 
 class TooSmall(Exception):
@@ -185,7 +199,7 @@ def show_option_rows(
     En submenús de entidad (`/provider`, `/model`, …) los verbos viven en la
     barra de acciones, al igual que en `/session` y `/tools`.
     """
-    return bool(options) and not items and not results and title not in ENTITY_MENUS
+    return bool(options) and not items and not results and title not in BAR_ACTIONS_MENUS
 
 
 def focusable_indices(panel: list[str]) -> list[int]:

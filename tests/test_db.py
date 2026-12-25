@@ -212,6 +212,34 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(store.get_config().api_key, "")
         self.assertEqual(store.get_provider("groq").api_key, "k-secreta")
 
+    def test_prompt_history_skips_secrets_and_can_be_cleared(self) -> None:
+        from yoke.db import looks_like_secret
+
+        self.assertTrue(looks_like_secret("usá api_key=sk-1234567890abcdef"))
+        self.assertTrue(looks_like_secret("Bearer abcdefgh123456"))
+        self.assertTrue(looks_like_secret("mi contraseña es hola"))
+        self.assertFalse(looks_like_secret("listá los archivos del proyecto"))
+
+        self.store.append_prompt_history("hola")
+        self.store.append_prompt_history("api_key=sk-1234567890abcdef")
+        self.store.append_prompt_history("sk-1234567890abcdefghijk")
+        self.store.append_prompt_history("otra pregunta")
+        self.assertEqual(
+            self.store.load_prompt_history(), ["hola", "otra pregunta"]
+        )
+
+        # Defensa en profundidad: historial preexistente con secretos no se carga.
+        with self.store._connection() as conn:
+            conn.execute(
+                "INSERT INTO prompt_history (text, created_at) VALUES (?, 0)",
+                ("token=secreto-viejo",),
+            )
+        self.assertEqual(
+            self.store.load_prompt_history(), ["hola", "otra pregunta"]
+        )
+        self.store.clear_prompt_history()
+        self.assertEqual(self.store.load_prompt_history(), [])
+
     def test_default_path_respects_xdg_data_home(self) -> None:
         with mock.patch.dict(
             "os.environ", {"XDG_DATA_HOME": self.temp.name}

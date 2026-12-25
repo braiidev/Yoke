@@ -630,6 +630,29 @@ class ViewsTest(unittest.TestCase):
         self.assertGreater(view._panel_scroll, 0)
         self.assertIn("▸ *  - sesion 30", _drawn(screen))
 
+    def test_history_bar_offers_clear_without_duplicate_option_row(self):
+        screen = _FakeWindow()
+        view = _view(screen)
+        view.out("  -- /history --")
+        view.out("  Sin turnos en esta sesión.")
+        view.out("    [ 1 ] limpiar historial")
+        view.out("  [ volver ]")
+        view.render(in_menu=True)
+        drawn = _drawn(screen)
+        self.assertIn("[limpiar historial]", drawn)
+        self.assertIn("[ volver ]", drawn)
+        self.assertNotIn("[ 1 ] limpiar historial", drawn)
+
+    def test_narrow_terminal_uses_compact_z3_hint(self):
+        screen = _FakeWindow(lines=24, cols=60)
+        view = _view(screen)
+        view.render()
+        hint = screen.cells[(23, 0)][0]
+        self.assertTrue(hint.startswith("↑↓ hist · Tab / · ? · Ctrl+D sale"))
+        self.assertLessEqual(len(hint), 59)
+        view.render(in_menu=True)
+        self.assertTrue(screen.cells[(23, 0)][0].startswith("↑↓ · Enter · c/e/D"))
+
     def test_discover_results_action_bar_and_ver_detalle(self):
         screen = _FakeWindow(keys=[curses.KEY_LEFT, "\n"])
         view = _view(screen)
