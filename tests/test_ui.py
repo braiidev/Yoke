@@ -11,7 +11,7 @@ from yoke.db import DEFAULT_BASE_URL, Config, Store
 from yoke.gate import ScriptedGate, TerminalGate
 from yoke.loop import run_turn
 from yoke.menus import MENUS, ShellState, dispatch
-from yoke.models import Proposal, Risk, ToolManifest
+from yoke.models import Proposal, Risk, ToolManifest, Turno
 from yoke.registry import Registry
 from yoke.session import Session
 from yoke.ui import (
@@ -120,7 +120,6 @@ def _view(screen: _FakeWindow) -> CursesView:
 
 def _effort_panel(view: CursesView) -> None:
     view.out("  -- /effort --")
-    view.out("  actual: low (none = apagado)")
     for index, effort in enumerate(("none", "low", "medium", "high"), 1):
         view.out(f"  {'*' if effort == 'low' else ' '} [ {index} ] {effort}")
     view.out("  [ volver ]")
@@ -544,6 +543,12 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(prompt_label("menu"), "seleccioná ▸ ")
         self.assertEqual(prompt_label("field", prompt="  texto a buscar (vacío para volver): "), "buscar: ")
         self.assertEqual(prompt_label("field", prompt="  nombre (vacío para cancelar): "), "nombre: ")
+        self.assertEqual(prompt_label("field", prompt="  dirección (vacío para cancelar): "), "dirección: ")
+        self.assertEqual(prompt_label("field", prompt="  clave (Enter = vacía): "), "clave: ")
+        self.assertEqual(prompt_label("field", prompt="  esfuerzo [none] (none/low/medium/high): "), "esfuerzo: ")
+        self.assertEqual(prompt_label("field", prompt="  riesgo [read] (read/write/exec/net): "), "riesgo: ")
+        self.assertEqual(prompt_label("field", prompt="  parámetros JSON (Enter = {}): "), "parámetros: ")
+        self.assertEqual(prompt_label("field", prompt="  etiquetas JSON (Enter = []): "), "etiquetas: ")
         self.assertEqual(prompt_label("pick"), "número: ")
         self.assertIn("↑↓ filas y barra", prompt_hint("menu"))
         self.assertNotIn("1-9", prompt_hint("menu"))
@@ -741,7 +746,7 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(view.ask("  > "), "abrir")
         self.assertEqual(view._preselect, "1")
         # v0.21: Nueva sigue disponible aunque haya fila seleccionada.
-        self.assertIn("[▸Abrir] [ Nueva ] [Eliminar]  [ volver ]", _drawn(screen))
+        self.assertIn("[▸Abrir] [Renombrar] [ Nueva ] [Eliminar]  [ volver ]", _drawn(screen))
 
     def test_help_cartel_and_overlay_are_drawn_inside_zona2(self):
         screen = _FakeWindow(keys=["?", "x"])
@@ -1068,6 +1073,131 @@ class ViewsTest(unittest.TestCase):
         for tag in ("[RUN]", "[OK]", "[ERROR]", "[WARN]", "[CANCEL]", "[DEGRADADO]", "[INFO]"):
             token = status_style(f"  {tag} detalle")
             self.assertTrue(status_icon(token), tag)
+
+    def test_history_enter_shows_full_pair_in_z2_without_touching_z1(self):
+        temp = tempfile.TemporaryDirectory()
+        try:
+            root = Path(temp.name)
+            store = Store(root / "yoke.db")
+            session = Session.new(str(root))
+            session.turnos = [
+                Turno(peticion="primero", resultado="A"),
+                Turno(peticion="P" * 260, resultado="R" * 320),
+            ]
+            screen = _FakeWindow(keys=["\n", "\n", "\x1b"])
+            view = _view(screen)
+            frames: list[str] = []
+            original = view.render
+
+            def capture(*args, **kwargs):
+                frames.append("\n".join(view.panel))
+                return original(*args, **kwargs)
+
+            view.render = capture
+            state = ShellState(
+                store=store,
+                registry=Registry(store),
+                session=session,
+                session_path=root / f"{session.id}.json",
+                connection=Connection(base_url=DEFAULT_BASE_URL),
+                gate=ScriptedGate([]),
+                io=view,
+                models_fn=lambda *_: [],
+            )
+            self.assertEqual(dispatch(state, "history"), "ok")
+            detail = next(frame for frame in frames if "pareja 1" in frame)
+            self.assertIn("pedido      :", detail)
+            self.assertIn("respuesta   :", detail)
+            self.assertGreaterEqual(detail.count("P"), 260)
+            self.assertGreaterEqual(detail.count("R"), 320)
+            self.assertNotIn("…", detail)
+            self.assertIn("[1] ", frames[-1])
+            self.assertIn("[2] ", frames[-1])
+            self.assertEqual(view.transcript, [])
+        finally:
+            temp.cleanup()
+
+    def test_session_renombrar_button_from_tui(self):
+        temp = tempfile.TemporaryDirectory()
+        try:
+            root = Path(temp.name)
+            with mock.patch.dict("os.environ", {"XDG_DATA_HOME": str(root), "NO_COLOR": "1"}):
+                from yoke.session import default_session_dir
+
+                store = Store(root / "yoke.db")
+                session = Session.new(str(root), nombre="viejo")
+                session_path = default_session_dir() / f"{session.id}.json"
+                session.save(session_path)
+                screen = _FakeWindow(keys=["\n", curses.KEY_RIGHT, "\n", *"Nuevo nombre", "\n"])
+                view = _view(screen)
+                frames: list[str] = []
+                original = view.render
+
+                def capture(*args, **kwargs):
+                    frames.append(_drawn(screen))
+                    return original(*args, **kwargs)
+
+                view.render = capture
+                state = ShellState(
+                    store=store,
+                    registry=Registry(store),
+                    session=session,
+                    session_path=session_path,
+                    connection=Connection(base_url=DEFAULT_BASE_URL),
+                    gate=ScriptedGate([]),
+                    io=view,
+                    models_fn=lambda *_: [],
+                )
+                self.assertEqual(dispatch(state, "session"), "ok")
+                self.assertEqual(session.nombre, "Nuevo nombre")
+                self.assertEqual(json.loads(session_path.read_text(encoding="utf-8"))["nombre"], "Nuevo nombre")
+                self.assertTrue(any("[Renombrar]" in frame for frame in frames))
+        finally:
+            temp.cleanup()
+
+    def test_provider_and_tools_show_aligned_spanish_labels_in_z2(self):
+        temp = tempfile.TemporaryDirectory()
+        try:
+            root = Path(temp.name)
+            store = Store(root / "yoke.db")
+            from yoke.db import Provider
+            from yoke.models import Risk
+
+            store.save_provider(Provider("groq", "https://api.groq.com/openai/v1", "sk-1234"))
+            store.save_tool(ToolManifest("git", "Estado del repositorio", {}, Risk.READ, ("vcs",)))
+            session = Session.new(str(root))
+            screen = _FakeWindow(keys=["\x1b"])
+            view = _view(screen)
+            state = ShellState(
+                store=store,
+                registry=Registry(store),
+                session=session,
+                session_path=root / f"{session.id}.json",
+                connection=Connection(
+                    base_url="https://api.groq.com/openai/v1", api_key="sk-1234"
+                ),
+                gate=ScriptedGate([]),
+                io=view,
+                models_fn=lambda *_: [],
+            )
+            dispatch(state, "provider")
+            drawn = _drawn(screen)
+            self.assertIn("proveedor: ", drawn)
+            self.assertIn("dirección: https://api.groq.com/openai/v1", drawn)
+            self.assertIn("clave    : ****1234", drawn)
+            self.assertNotIn("base_url", drawn)
+            self.assertNotIn("api_key", drawn)
+
+            screen2 = _FakeWindow(keys=["\x1b"])
+            view2 = _view(screen2)
+            state.io = view2
+            dispatch(state, "tools")
+            drawn = _drawn(screen2)
+            self.assertIn("cantidad: 7", drawn)
+            self.assertNotIn("actual:", drawn)
+            self.assertNotIn("en sqlite", drawn)
+        finally:
+            temp.cleanup()
 
 
 if __name__ == "__main__":

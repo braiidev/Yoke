@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import textwrap
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -26,23 +27,24 @@ EFFORTS = ("none", "low", "medium", "high")
 RISKS = tuple(risk.value for risk in Risk)
 
 HELP = """\
-Comandos (sin argumentos; cada uno abre su submenú):
+Comandos:
   /help       lista de comandos
-  /tools      catálogo de herramientas (CRUD en sqlite)
-  /discover   búsqueda léxica de herramientas
-  /mode       política de aprobación (manual / automatic)
-  /provider   gestionar proveedores y conexión
-  /model      modelo del provider activo
-  /session    estado y navegación de sesiones
+  /tools      catálogo de herramientas
+  /discover   búsqueda de herramientas
+  /mode       aprobación: manual o automática
+  /provider   proveedores y conexión
+  /model      modelo del proveedor activo
+  /session    sesiones y nombre
   /history    turnos de la sesión actual
-  /new        crear sesión nueva
-  /config     ajustes conductuales y paletas (sin credenciales)
-  /effort     esfuerzo de razonamiento (none = apagado)
+  /new        sesión nueva
+  /config     ajustes y paletas
+  /effort     esfuerzo de razonamiento
   /memory     idea, sin datos todavía
   /quit /exit salir guardando la sesión
 
-Aprobación: manual pide siempre; automatic preaprueba risk READ/WRITE y pide
-EXEC/NET (bash = exec, gobernado por risk en sqlite, sin excepción por nombre).
+Aprobación:
+  manual      pide confirmación antes de cada acción
+  automática  aprueba lectura y escritura; pide ejecución y red
 """
 
 
@@ -92,6 +94,24 @@ def _line(state: ShellState, text: str = "") -> None:
     state.io.out(text)
 
 
+def _state_row(label: str, value: object, width: int = 0) -> str:
+    """Fila de estado con etiqueta alineada a la columna de `:`."""
+    return f"  {label:<{max(width, len(label))}}: {value}"
+
+
+def _detail_lines(label: str, text: str, width: int = 12) -> list[str]:
+    """Envuelve un texto largo manteniendo alineada la etiqueta."""
+    prefix = _state_row(label, "", width)
+    return textwrap.wrap(
+        text,
+        width=74,
+        initial_indent=prefix,
+        subsequent_indent=" " * len(prefix),
+        break_long_words=False,
+        break_on_hyphens=False,
+    ) or [prefix.rstrip()]
+
+
 def _ask(state: ShellState, prompt: str, default: str = "") -> str:
     answer = state.io.ask(prompt)
     return default if answer == "" else answer
@@ -116,6 +136,8 @@ def _menu(
             _line(state, f"  {mark} [ {index} ] {label}")
         _line(state, "  [ volver ]")
         raw = state.io.ask("  > ").lower()
+        if raw.startswith("__pair__:"):
+            return raw  # gesto de Z2: ver pareja Q&A completa, sin pasar por Z3
         if raw in {"", "volver", "v", "q", "salir", "0"}:
             return None
         if raw.isdigit():
@@ -132,7 +154,7 @@ def _menu(
 def _choose_effort(state: ShellState, current: str | None) -> str | None:
     """Pide esfuerzo; Enter mantiene, '-' limpia (None)."""
     shown = current or "none"
-    raw = _ask(state, f"  effort [{shown}] (none/low/medium/high, '-' apaga): ")
+    raw = _ask(state, f"  esfuerzo [{shown}] (none/low/medium/high, '-' apaga): ")
     if raw == "-":
         return None
     if raw == "":
@@ -141,7 +163,7 @@ def _choose_effort(state: ShellState, current: str | None) -> str | None:
         return None
     if raw.lower() in EFFORTS[1:]:
         return raw.lower()
-    _line(state, "  Effort inválido; se mantiene el actual.")
+    _line(state, "  Esfuerzo inválido; se mantiene el actual.")
     return current
 
 
@@ -204,13 +226,14 @@ def _replace_session(target: Session, source: Session) -> None:
 def _provider_lines(state: ShellState, providers: list[Provider]) -> list[str]:
     conn = state.connection
     lines = [
-        f"  actual: {'* ' + conn.provider if conn.provider else '(config directa)'}",
-        f"  base_url: {conn.base_url}",
-        f"  api_key: {mask_key(conn.api_key)}  effort: {conn.reasoning_effort or 'none'}",
-        f"  modelo: {conn.model or '(sin modelo)'}",
+        _state_row("proveedor", "* " + conn.provider if conn.provider else "(config directa)", 9),
+        _state_row("dirección", conn.base_url, 9),
+        _state_row("clave", mask_key(conn.api_key), 9),
+        _state_row("esfuerzo", conn.reasoning_effort or "none", 9),
+        _state_row("modelo", conn.model or "(sin modelo)", 9),
     ]
     if providers:
-        lines.append("  providers guardados:")
+        lines.append("  proveedores:")
         for provider in providers:
             mark = "*" if provider.name == conn.provider else " "
             lines.append(
@@ -218,7 +241,7 @@ def _provider_lines(state: ShellState, providers: list[Provider]) -> list[str]:
                 f"{mask_key(provider.api_key)}"
             )
     else:
-        lines.append("  (sin providers guardados)")
+        lines.append("  (sin proveedores)")
     return lines
 
 
@@ -241,10 +264,7 @@ def menu_help(state: ShellState) -> None:
 
 
 def _tool_lines(tools: list[ToolManifest], selected: str | None) -> list[str]:
-    lines = [
-        f"  actual: {'* ' + selected if selected else '(ninguna)'}",
-        f"  {len(tools)} herramientas en sqlite (predeterminadas: inmutables)",
-    ]
+    lines = [f"  cantidad: {len(tools)}"]
     for index, manifest in enumerate(tools, 1):
         mark = "*" if manifest.name == selected else " "
         lines.append(
@@ -254,14 +274,23 @@ def _tool_lines(tools: list[ToolManifest], selected: str | None) -> list[str]:
     if selected:
         current = next((m for m in tools if m.name == selected), None)
         if current is not None:
-            lines.append(f"  detalle: {current.name}")
-            lines.append(f"  risk: {current.risk.value}")
-            lines.append(f"  tags: {', '.join(current.tags) if current.tags else '(sin tags)'}")
-            params = json.dumps(current.parameters, ensure_ascii=False)
-            lines.append(f"  parameters: {params}")
+            lines.extend(
+                [
+                    _state_row("seleccionada", current.name, 12),
+                    _state_row("riesgo", current.risk.value, 12),
+                    _state_row(
+                        "etiquetas",
+                        ", ".join(current.tags) if current.tags else "(sin etiquetas)",
+                        12,
+                    ),
+                    *_detail_lines(
+                        "parámetros", json.dumps(current.parameters, ensure_ascii=False)
+                    ),
+                ]
+            )
     lines.append(
-        "  Aviso: una fila nueva solo registra el catálogo; sin handler en "
-        "yoke/tools.py su ejecución dará error."
+        "  Aviso: una fila agregada solo registra el catálogo; sin código de "
+        "ejecución dará error."
     )
     return lines
 
@@ -298,24 +327,24 @@ def _add_tool(state: ShellState, tools: list[ToolManifest]) -> str | None:
     description = _ask_nonempty(state, "  descripción (vacío para cancelar): ")
     if not description:
         return None
-    risk = _ask(state, "  risk [read] (read/write/exec/net): ").lower() or "read"
+    risk = _ask(state, "  riesgo [read] (read/write/exec/net): ").lower() or "read"
     if risk not in RISKS:
-        _line(state, "  Risk inválido.")
+        _line(state, "  Riesgo inválido.")
         return None
     params, error = _parse_json_field(
-        _ask(state, "  parameters JSON (Enter = {}): "), {}, dict
+        _ask(state, "  parámetros JSON (Enter = {}): "), {}, dict
     )
     if error:
         _line(state, f"  {error}")
         return None
     tags, error = _parse_json_field(
-        _ask(state, "  tags JSON (Enter = []): "), [], list
+        _ask(state, "  etiquetas JSON (Enter = []): "), [], list
     )
     if error:
         _line(state, f"  {error}")
         return None
     if not all(isinstance(tag, str) for tag in tags):
-        _line(state, "  tags debe ser una lista de strings.")
+        _line(state, "  Las etiquetas deben ser una lista de textos.")
         return None
     try:
         state.store.save_tool(
@@ -331,7 +360,7 @@ def _add_tool(state: ShellState, tools: list[ToolManifest]) -> str | None:
         _line(state, f"  {exc}")
         return None
     _line(state, f"  [OK] herramienta agregada: {name}")
-    _line(state, "  Sin handler en yoke/tools.py: si el Selector la elige dará error.")
+    _line(state, "  Sin código de ejecución: si el Selector la elige dará error.")
     return name
 
 
@@ -347,19 +376,19 @@ def _edit_tool(state: ShellState, tools: list[ToolManifest]) -> None:
         _line(state, "  Herramienta inexistente.")
         return
     description = _ask(state, "  descripción (Enter mantiene): ") or current.description
-    raw_risk = _ask(state, f"  risk [{current.risk.value}] (Enter mantiene): ").lower()
+    raw_risk = _ask(state, f"  riesgo [{current.risk.value}] (Enter mantiene): ").lower()
     if raw_risk and raw_risk not in RISKS:
-        _line(state, "  Risk inválido; se mantiene el actual.")
+        _line(state, "  Riesgo inválido; se mantiene el actual.")
         return
     risk = Risk(raw_risk) if raw_risk else current.risk
     params, error = _parse_json_field(
-        _ask(state, "  parameters JSON (Enter mantiene): "), current.parameters, dict
+        _ask(state, "  parámetros JSON (Enter mantiene): "), current.parameters, dict
     )
     if error:
         _line(state, f"  {error}")
         return
     tags, error = _parse_json_field(
-        _ask(state, "  tags JSON (Enter mantiene, '[]' vacía): "),
+        _ask(state, "  etiquetas JSON (Enter mantiene, '[]' vacía): "),
         list(current.tags),
         list,
     )
@@ -367,7 +396,7 @@ def _edit_tool(state: ShellState, tools: list[ToolManifest]) -> None:
         _line(state, f"  {error}")
         return
     if not all(isinstance(tag, str) for tag in tags):
-        _line(state, "  tags debe ser una lista de strings.")
+        _line(state, "  Las etiquetas deben ser una lista de textos.")
         return
     state.store.save_tool(
         ToolManifest(
@@ -512,10 +541,10 @@ def _add_provider(state: ShellState, providers: list[Provider]) -> None:
     if any(p.name == name for p in providers):
         _line(state, "  Ese provider ya existe.")
         return
-    base_url = _ask_nonempty(state, "  base_url (vacío para cancelar): ")
+    base_url = _ask_nonempty(state, "  dirección (vacío para cancelar): ")
     if not base_url:
         return
-    api_key = _ask(state, "  api_key (Enter = vacía): ")
+    api_key = _ask(state, "  clave (Enter = vacía): ")
     effort = _choose_effort(state, None)
     provider = Provider(name=name, base_url=base_url, api_key=api_key, reasoning_effort=effort)
     state.store.save_provider(provider)
@@ -528,11 +557,11 @@ def _edit_provider(state: ShellState, providers: list[Provider]) -> None:
     provider = _pick_provider(state, "  nombre o número a editar (vacío para volver): ", providers)
     if provider is None:
         return
-    _line(state, f"  base_url actual: {provider.base_url}")
-    provider.base_url = _ask(state, "  base_url (Enter mantiene): ", provider.base_url)
-    _line(state, f"  api_key actual: {mask_key(provider.api_key)}")
+    _line(state, _state_row("dirección actual", provider.base_url, 17))
+    provider.base_url = _ask(state, "  dirección (Enter mantiene): ", provider.base_url)
+    _line(state, _state_row("clave actual", mask_key(provider.api_key), 17))
     raw_key = _ask(
-        state, "  api_key (Enter mantiene, '-' limpia): "
+        state, "  clave (Enter mantiene, '-' limpia): "
     )
     if raw_key == "-":
         provider.api_key = ""
@@ -616,19 +645,24 @@ def menu_session(state: ShellState) -> None:
     while True:
         sessions = _sessions_list(state)
         lines = [
-            f"  actual: {state.session.id}",
-            f"  ruta: {state.session_path}",
-            f"  cwd: {state.session.cwd}",
-            f"  modo: {state.session.mode}  provider: {state.connection.provider or '(directa)'}",
-            f"  modelo: {state.connection.model or '(sin modelo)'}",
-            f"  turnos: {len(state.session.turnos)}  eventos: {len(state.session.events)}",
+            _state_row("actual", state.session.id, 12),
+            _state_row("nombre", state.session.nombre or "(sin nombre)", 12),
+            _state_row("ruta", state.session_path, 12),
+            _state_row("cwd", state.session.cwd, 12),
+            _state_row("modo", state.session.mode, 12),
+            _state_row("proveedor", state.connection.provider or "(directa)", 12),
+            _state_row("modelo", state.connection.model or "(sin modelo)", 12),
+            _state_row("turnos", len(state.session.turnos), 12),
+            _state_row("eventos", len(state.session.events), 12),
         ]
         if sessions:
             lines.append("  sesiones:")
             for index, (path, data) in enumerate(sessions, 1):
                 mark = "*" if path.resolve() == state.session_path.resolve() else " "
+                name = data.get("nombre", "")
+                label = f"{data.get('id', path.stem)} · {name}" if name else data.get("id", path.stem)
                 lines.append(
-                    f"  {mark} [{index}] {data.get('id', path.stem)}  "
+                    f"  {mark} [{index}] {label}  "
                     f"turnos: {len(data.get('turnos', []))}  "
                     f"cwd: {data.get('cwd', '?')}"
                 )
@@ -636,7 +670,11 @@ def menu_session(state: ShellState) -> None:
             lines.append("  (sin sesiones)")
         options = []
         if sessions:
-            options = [("abrir", "abrir"), ("eliminar", "eliminar")]
+            options = [
+                ("abrir", "abrir"),
+                ("renombrar", "renombrar"),
+                ("eliminar", "eliminar"),
+            ]
         choice = _menu(state, "/session", options, lines)
         if choice is None:
             return
@@ -661,6 +699,18 @@ def menu_session(state: ShellState) -> None:
             state.session_path = path
             state.session.model = state.connection.model or None
             _line(state, f"  [OK] sesión abierta: {state.session.id}  cwd: {state.session.cwd}")
+        elif choice == "renombrar":
+            name = _ask(state, "  nombre (vacío = quitar nombre): ")
+            if is_current:
+                state.session.nombre = name
+                state.session.save(state.session_path)
+            else:
+                data = sessions[index][1]
+                data["nombre"] = name
+                path.write_text(
+                    json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+            _line(state, f"  [OK] nombre actualizado: {selected}" + (f" · {name}" if name else ""))
         elif choice == "eliminar":
             if is_current:
                 _line(state, "  No se puede eliminar la sesión activa; abrí otra primero.")
@@ -669,43 +719,88 @@ def menu_session(state: ShellState) -> None:
             _line(state, f"  [OK] sesión eliminada: {selected}")
 
 
-def menu_history(state: ShellState) -> None:
-    lines: list[str] = []
+def _show_pair(state: ShellState, order: int) -> None:
+    """Muestra la pareja pedido/respuesta completa, sin truncar ni tocar Z1."""
     turnos = state.session.turnos
-    if not turnos:
-        lines.append("  Sin turnos en esta sesión.")
-    else:
-        stamps = {
-            event.turn: event.ts
-            for event in state.session.events
-            if event.type == "user_message"
-        }
-        lines.append(
-            f"  {len(turnos)} turnos · más reciente arriba ([1] = último turno)"
-        )
-        for order, turno in enumerate(reversed(turnos), 1):
-            number = len(turnos) - order + 1
-            ts = stamps.get(number)
-            when = f"{datetime.fromtimestamp(ts).strftime('%H:%M:%S')} " if ts else ""
-            lines.append(f"  [{order}] {when}{turno.peticion[:120]}")
-            if turno.degradacion:
-                lines.append(f"      [DEGRADADO] {turno.degradacion}")
-            if not turno.acciones:
-                lines.append("      (sin acciones)")
-            for accion in turno.acciones:
-                detail = (accion.resultado or accion.error or "").splitlines()
-                summary = detail[0][:120] if detail else ""
-                lines.append(
-                    f"      - {accion.tool} {accion.arguments} => {accion.estado}"
-                    + (f" :: {summary}" if summary else "")
-                )
-            if turno.resultado:
-                lines.append(f"      respuesta: {turno.resultado[:160]}")
-    choice = _menu(
-        state, "/history", [("limpiar historial", "limpiar historial")], lines
-    )
-    if choice != "limpiar historial":
+    if not 1 <= order <= len(turnos):
         return
+    turno = turnos[len(turnos) - order]
+    lines = [
+        _state_row("turno", f"[{order}] de {len(turnos)}", 12),
+        *_detail_lines("pedido", turno.peticion),
+    ]
+    if turno.degradacion:
+        lines.extend(_detail_lines("degradado", turno.degradacion))
+    if not turno.acciones:
+        lines.append(_state_row("acciones", "(sin acciones)", 12))
+    for accion in turno.acciones:
+        lines.extend(
+            _detail_lines("acción", f"{accion.tool} {accion.arguments} => {accion.estado}")
+        )
+        detail = accion.resultado or accion.error or ""
+        if detail:
+            lines.extend(_detail_lines("detalle", detail))
+    lines.extend(_detail_lines("respuesta", turno.resultado or "(sin respuesta)"))
+    _menu(state, f"/history · pareja {order}", [], lines)
+
+
+def menu_history(state: ShellState) -> None:
+    turnos = state.session.turnos
+    while True:
+        lines: list[str] = []
+        if not turnos:
+            lines.append("  Sin turnos en esta sesión.")
+        else:
+            stamps = {
+                event.turn: event.ts
+                for event in state.session.events
+                if event.type == "user_message"
+            }
+            lines.append(
+                f"  {len(turnos)} turnos · más reciente arriba ([1] = último turno)"
+            )
+            for order, turno in enumerate(reversed(turnos), 1):
+                number = len(turnos) - order + 1
+                ts = stamps.get(number)
+                when = f"{datetime.fromtimestamp(ts).strftime('%H:%M:%S')} " if ts else ""
+                lines.append(f"  [{order}] {when}{turno.peticion[:120]}")
+                if turno.degradacion:
+                    lines.append(f"      [DEGRADADO] {turno.degradacion}")
+                if not turno.acciones:
+                    lines.append("      (sin acciones)")
+                for accion in turno.acciones:
+                    detail = (accion.resultado or accion.error or "").splitlines()
+                    summary = detail[0][:120] if detail else ""
+                    lines.append(
+                        f"      - {accion.tool} {accion.arguments} => {accion.estado}"
+                        + (f" :: {summary}" if summary else "")
+                    )
+                if turno.resultado:
+                    lines.append(f"      respuesta: {turno.resultado[:160]}")
+        options = [("limpiar historial", "limpiar historial")]
+        if turnos:
+            options.insert(0, ("ver pareja", "ver pareja"))
+        choice = _menu(state, "/history", options, lines)
+        if choice is None:
+            return
+        if isinstance(choice, str) and choice.startswith("__pair__:"):
+            try:
+                _show_pair(state, int(choice.split(":", 1)[1]))
+            except ValueError:
+                pass
+            continue  # vuelve al listado completo, sin filtrar
+        if choice == "ver pareja" and turnos:
+            selected = _pick(
+                state,
+                "  número de la pareja (vacío para volver): ",
+                [str(i) for i in range(1, len(turnos) + 1)],
+            )
+            if selected:
+                _show_pair(state, int(selected))
+            continue
+        if choice != "limpiar historial":
+            return
+        break
     if not _confirm(
         state,
         "/history · limpiar historial",
@@ -730,9 +825,13 @@ def menu_new(state: ShellState) -> None:
         [f"  se guardará la sesión actual ({state.session.id}) y se creará una nueva"],
     ):
         return
+    name = _ask(state, "  nombre (vacío = sin nombre): ")
     state.session.save(state.session_path)
     fresh = Session.new(
-        state.session.cwd, state.session.mode, state.connection.model or None
+        state.session.cwd,
+        state.session.mode,
+        state.connection.model or None,
+        nombre=name,
     )
     _replace_session(state.session, fresh)
     state.session_path = default_session_dir() / f"{fresh.id}.json"
@@ -844,7 +943,6 @@ def menu_effort(state: ShellState) -> None:
             state,
             "/effort",
             [(effort, effort) for effort in EFFORTS],
-            [f"  actual: {current} (none = apagado)"],
             current=current,
         )
         if choice is None:

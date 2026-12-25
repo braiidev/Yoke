@@ -420,7 +420,13 @@ class CursesView(MenuIO):
             actions: list[tuple[str, str, str]] = []
             if title == "/session":
                 actions.append(("Abrir", "abrir", ""))
+                actions.append(("Renombrar", "renombrar", ""))
                 actions.append(("Nueva", "__new__", ""))
+            elif title == "/history":
+                actions.append(("ver pareja", "__pair__", ""))
+                cmd = _opt_cmd({"limpiar historial"})
+                if cmd:
+                    actions.append((cmd, cmd, ""))
             elif title == "/tools":
                 actions.append(("ver", "seleccionar", ""))
             elif "seleccionar" in labels:
@@ -926,11 +932,13 @@ class CursesView(MenuIO):
                     self._panel_marker = name
                     self._pending_command = "/tools"
             return self._submit("volver", history)
+        if command == "__pair__":
+            return f"__pair__:{self._selected_marker or ''}"
         if command == "eliminar":
             marker = self._selected_marker or ""
             self._start_delete(marker, marker)
             return None
-        if command in ("seleccionar", "editar", "abrir"):
+        if command in ("seleccionar", "editar", "abrir", "renombrar"):
             self._preselect = self._selected_marker
         self._subaction = _label.lower()
         return self._submit(command, history)
@@ -1112,6 +1120,10 @@ class CursesView(MenuIO):
                             answer = options[self._list_cursor][1].lower()
                             self._subaction = answer
                             return self._submit(answer, history)
+                        if title == "/history" and current_item:
+                            # Enter sobre una fila muestra la pareja Q&A completa:
+                            # sin eco en Z1, sin filtrar el listado y sin pasar por Z3.
+                            return f"__pair__:{current_item[0]}"
                         if current_item:
                             self._selected_marker = current_item[0]
                             # v0.20: mover foco a la barra de acciones (primer botón).

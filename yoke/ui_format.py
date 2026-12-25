@@ -66,14 +66,20 @@ def prompt_label(role: str, unicode_ok: bool = True, prompt: str = "") -> str:
             return "nombre: "
         if "descrip" in p:
             return "descripción: " if unicode_ok else "descripcion: "
-        if "base_url" in p or "url" in p:
-            return "url: "
-        if "api_key" in p or "key" in p:
-            return "api_key: "
+        if "dirección" in p or "direccion" in p or "base_url" in p or "url" in p:
+            return "dirección: " if unicode_ok else "direccion: "
+        if "clave" in p or "api_key" in p or "key" in p:
+            return "clave: "
         if "modelo" in p or "model" in p or "id" in p:
             return "modelo: "
-        if "effort" in p:
-            return "effort: "
+        if "esfuerzo" in p or "effort" in p:
+            return "esfuerzo: "
+        if "riesgo" in p or "risk" in p:
+            return "riesgo: "
+        if "parámetros" in p or "parametros" in p:
+            return "parámetros: " if unicode_ok else "parametros: "
+        if "etiquetas" in p or "tags" in p:
+            return "etiquetas: "
         if "path" in p or "ruta" in p:
             return "ruta: "
         if "command" in p or "comando" in p:

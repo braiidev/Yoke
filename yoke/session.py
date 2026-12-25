@@ -27,6 +27,7 @@ class Session:
     messages: list[dict] = field(default_factory=list)  # respaldo legible; el modelo nunca lo ve
     turnos: list[Turno] = field(default_factory=list)
     allowed_commands: list[str] = field(default_factory=list)  # always: comandos exactos, vida de sesión
+    nombre: str = ""
 
     @classmethod
     def new(
@@ -34,11 +35,13 @@ class Session:
         cwd: str,
         mode: str = "manual",
         model: str | None = None,
+        nombre: str = "",
     ) -> "Session":
         return cls(
             id=uuid.uuid4().hex[:12],
             cwd=str(Path(cwd).resolve()),
             mode=mode,
+            nombre=nombre,
             model=model,
         )
 
@@ -52,6 +55,7 @@ class Session:
             "id": self.id,
             "cwd": self.cwd,
             "mode": self.mode,
+            "nombre": self.nombre,
             "model": self.model,
             "turn": self.turn,
             "events": [event.to_dict() for event in self.events],
@@ -66,6 +70,7 @@ class Session:
             id=data["id"],
             cwd=data["cwd"],
             mode=data.get("mode", "manual"),
+            nombre=data.get("nombre", ""),
             model=data.get("model"),
             turn=data.get("turn", 0),
             events=[Event(**event) for event in data.get("events", [])],

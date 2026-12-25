@@ -176,7 +176,7 @@ class MenusTest(unittest.TestCase):
         text = self.io.text()
         self.assertIn("sesiones:", text)
         self.assertNotIn("sesiones previas:", text)
-        self.assertIn(f"actual: {self.session.id}", text)
+        self.assertIn(f"actual      : {self.session.id}", text)
         self.assertRegex(text, rf"\* \[\d+\] {self.session.id}")
         self.assertRegex(text, rf"\s+\[\d+\] {other.id}")
         self.assertIn("Ya es la sesión actual.", text)
@@ -414,10 +414,11 @@ class MenusTest(unittest.TestCase):
         self.assertTrue(any(e.type == "discovery" for e in self.session.events))
 
         old_id = self.session.id
-        self.io.answers = ["confirmar"]
+        self.io.answers = ["confirmar", ""]
         dispatch(self.state, "new")
         self.assertNotEqual(self.session.id, old_id)
         self.assertEqual(self.session.mode, "automatic")
+        self.assertEqual(self.session.nombre, "")
         self.assertTrue((default_session_dir() / f"{old_id}.json").exists())
 
         dispatch(self.state, "memory")
@@ -445,8 +446,11 @@ class MenusTest(unittest.TestCase):
         dispatch(self.state, "tools")
         text = self.io.text()
         self.assertIn("[OK] herramienta agregada: git", text)
-        self.assertIn("Sin handler", text)
-        self.assertIn("actual: * git", text)
+        self.assertIn("Sin código de ejecución", text)
+        self.assertIn("cantidad: 7", text)
+        self.assertIn("seleccionada: git", text)
+        self.assertNotIn("actual:", text)
+        self.assertNotIn("en sqlite", text)
         self.assertRegex(text, r"\* \[7\] git \[read\]")
         self.assertEqual(self.registry.get("git").description, "Estado del repositorio")
         self.assertEqual(self.registry.get("git").tags, ("git", "repo"))
@@ -520,7 +524,7 @@ class MenusTest(unittest.TestCase):
         from yoke.cli import main
 
         Store().save_config(Config(api_key="sk-1234", model="m1"))
-        with mock.patch("builtins.input", side_effect=["/new", "confirmar", "/quit"]):
+        with mock.patch("builtins.input", side_effect=["/new", "confirmar", "", "/quit"]):
             with mock.patch("builtins.print") as printed:
                 code = main([])
         self.assertEqual(code, 0)
@@ -649,6 +653,125 @@ class MenusTest(unittest.TestCase):
         dispatch(self.state, "model")
         dispatch(self.state, "model")
         self.assertEqual(len(calls), 1)
+
+    def test_help_is_clean_without_crutches_or_risk_jargon(self) -> None:
+        self.io.answers = ["volver"]
+        dispatch(self.state, "help")
+        text = self.io.text()
+        self.assertIn("Comandos:", text)
+        self.assertIn("Aprobación:", text)
+        self.assertIn("manual      pide confirmación", text)
+        self.assertIn("automática  aprueba lectura y escritura", text)
+        for stale in ("sin argumentos", "gobernado por", "READ/WRITE", "sqlite", "(none = apagado)"):
+            self.assertNotIn(stale, text)
+
+    def test_effort_marks_current_without_actual_line(self) -> None:
+        self.connection.reasoning_effort = "low"
+        self.io.answers = ["volver"]
+        dispatch(self.state, "effort")
+        text = self.io.text()
+        self.assertIn("* [ 2 ] low", text)
+        self.assertNotIn("actual:", text)
+        self.assertNotIn("(none = apagado)", text)
+
+    def test_provider_aligned_spanish_labels_without_snake_case(self) -> None:
+        self.connection.api_key = "sk-1234"
+        self.store.save_provider(
+            Provider("groq", "https://api.groq.com/openai/v1", "sk-1234")
+        )
+        self.io.answers = ["volver"]
+        dispatch(self.state, "provider")
+        text = self.io.text()
+        self.assertIn("proveedor: ", text)
+        self.assertIn("dirección: https://api.groq.com/openai/v1", text)
+        self.assertIn("clave    : ****1234", text)
+        self.assertIn("esfuerzo : none", text)
+        self.assertIn("  proveedores:", text)
+        for stale in ("base_url", "api_key", "providers guardados", "actual:"):
+            self.assertNotIn(stale, text)
+
+    def test_tools_aligned_detail_and_spanish_prompts(self) -> None:
+        self.io.answers = [
+            "agregar",
+            "git",
+            "Estado del repositorio",
+            "read",
+            "",
+            "",
+            "volver",
+        ]
+        dispatch(self.state, "tools")
+        text = self.io.text()
+        self.assertIn("cantidad: 6", text)
+        self.assertIn("seleccionada: git", text)
+        self.assertIn("riesgo      : read", text)
+        self.assertIn("etiquetas   : (sin etiquetas)", text)
+        self.assertIn("parámetros  :", text)
+        self.assertNotIn("actual:", text)
+        self.assertNotIn("en sqlite", text)
+        self.assertNotIn("JSON inválido", text)
+
+    def test_session_name_optional_rename_and_persistence(self) -> None:
+        self.io.answers = ["confirmar", "trabajo"]
+        dispatch(self.state, "new")
+        self.assertEqual(self.session.nombre, "trabajo")
+        self.session_path = default_session_dir() / f"{self.session.id}.json"
+        saved = json.loads(self.session_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["nombre"], "trabajo")
+
+        self.io.output.clear()
+        self.io.answers = ["renombrar", self.session.id, "personal", "volver"]
+        dispatch(self.state, "session")
+        self.assertEqual(self.session.nombre, "personal")
+        saved = json.loads(self.session_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["nombre"], "personal")
+        text = self.io.text()
+        self.assertIn("nombre      : personal", text)
+        self.assertIn(f"· personal  turnos:", text)
+        self.assertIn("[OK] nombre actualizado:", text)
+
+        self.io.output.clear()
+        self.io.answers = ["renombrar", self.session.id, "", "volver"]
+        dispatch(self.state, "session")
+        self.assertEqual(self.session.nombre, "")
+        self.assertEqual(json.loads(self.session_path.read_text(encoding="utf-8"))["nombre"], "")
+
+    def test_session_loads_legacy_json_without_nombre(self) -> None:
+        self.session.nombre = "vieja"
+        self.session.save(self.session_path)
+        data = json.loads(self.session_path.read_text(encoding="utf-8"))
+        del data["nombre"]
+        self.session_path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(Session.load(self.session_path).nombre, "")
+
+    def test_history_ver_pareja_shows_full_qa_without_truncation(self) -> None:
+        long_question = "P" * 260
+        long_answer = "R" * 320
+        self.session.turnos = [
+            Turno(peticion="primero", resultado="A"),
+            Turno(peticion=long_question, resultado=long_answer),
+        ]
+        # [1] = último turno; "ver pareja" en modo plano pide el número.
+        self.io.answers = ["ver pareja", "1", "volver", "volver"]
+        dispatch(self.state, "history")
+        text = self.io.text()
+        self.assertIn(long_question, text)
+        self.assertIn(long_answer, text)
+        self.assertIn("-- /history · pareja 1 --", text)
+        self.assertIn("pedido      :", text)
+        self.assertIn("respuesta   :", text)
+        self.assertIn("[1] ", text)
+        self.assertIn("[2] ", text)  # sin filtrar el listado
+
+    def test_history_pair_gesture_from_z2_directly(self) -> None:
+        self.session.turnos = [Turno(peticion="uno", resultado="Uno"), Turno(peticion="dos", resultado="Dos")]
+        self.io.answers = ["__pair__:2", "volver", "volver"]
+        dispatch(self.state, "history")
+        text = self.io.text()
+        self.assertIn("-- /history · pareja 2 --", text)
+        self.assertIn("pedido      : uno", text)
+        self.assertIn("respuesta   : Uno", text)
+        self.assertEqual(self.io.answers, [])
 
 
 if __name__ == "__main__":
