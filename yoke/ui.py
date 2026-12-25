@@ -414,7 +414,8 @@ class CursesView(MenuIO):
                 ("volver", "volver", ""),
             ]
         if title == "/config":
-            return [("editar", "editar", ""), ("volver", "volver", "")]
+            # Edición en el lugar (InlineEdit): el gesto va sobre la fila, no por Z3.
+            return [("volver", "volver", "")]
         if items and self._selected_marker is not None:
             actions: list[tuple[str, str, str]] = []
             if title == "/session":
@@ -731,6 +732,13 @@ class CursesView(MenuIO):
         mode = " · ".join(part for part in (title, self._subaction) if part)
         desc = " ".join(prompt.strip().split())
         if role == "menu":
+            if title == "/config":
+                # Edición en el lugar (InlineEdit): el gesto actúa sobre la fila.
+                return (
+                    "/config · ↑↓ fila · Enter/→ cambia · ← anterior · Esc volver"
+                    if self._unicode
+                    else "/config · arriba/abajo fila · Enter/der cambia · izq anterior · Esc volver"
+                )
             base = prompt_hint("menu", self._unicode)
             return f"{mode} · {base}" if mode else base
         arrows = "↑↓ fila" if self._unicode else "arriba/abajo fila"
@@ -882,9 +890,13 @@ class CursesView(MenuIO):
         history.append(value)
 
     def _arm_close_after(self, title: str | None = None) -> None:
-        """Cierra el submenú al completar la acción, sin tocar `menus.py`."""
+        """Cierra el submenú al completar la acción, sin tocar `menus.py`.
+
+        `/config` queda abierto a propósito: cada cambio se repinta en el lugar
+        para que se vea el efecto (tema, iconos, etc.) sin reentrar al menú.
+        """
         name = (self._prev_title if title is None else title).split(" · ")[0]
-        if name:
+        if name and name != "/config":
             self._close_after = name
 
     def _nav_keys(self) -> tuple[object, ...]:
@@ -943,7 +955,9 @@ class CursesView(MenuIO):
             ),
             0,
         )
-        self._list_cursor = marked
+        inline_config = title == "/config" and self._prev_title == "/config"
+        if (menu or pick) and not inline_config:
+            self._list_cursor = marked  # campos y edición en el lugar conservan la fila
         actions = self._contextual_actions(title, options, items) if menu else []
         self._in_bar = menu and (title == "/discover" or not focus_indices)
         self._bar_cursor = len(actions) - 1 if title == "/discover" else 0
@@ -1017,6 +1031,19 @@ class CursesView(MenuIO):
                     self._help_open = True
                     self._help_scroll = 0
                     continue
+                if title == "/config" and not self._in_bar and self._list_cursor < len(focus_indices):
+                    # Edición en el lugar (InlineEdit): la vista solo reporta el gesto;
+                    # `menus.py` + `inline.py` resuelven valores, pasos y campos.
+                    gesture = (
+                        "enter" if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER)
+                        else "right" if (curses is not None and key == curses.KEY_RIGHT)
+                        else "left" if (curses is not None and key == curses.KEY_LEFT)
+                        else None
+                    )
+                    if gesture is not None:
+                        return self._submit(
+                            f"__inline:{gesture}:{self._list_cursor + 1}", history
+                        )
                 if key in nav_keys:
                     delta = -1 if key in (curses.KEY_UP, curses.KEY_PPAGE) else 1
                     page = 5 if key in (curses.KEY_PPAGE, curses.KEY_NPAGE) else 1
@@ -1212,6 +1239,7 @@ class CursesView(MenuIO):
         parts = text.split("\n") if "\n" in text else [text]
         title = panel_title(parts)
         if title:
+            previous_title = self._prev_title
             # Solo se conservan resultados de /discover entre búsquedas.
             # Los demás submenús se reimprimen completos en cada vuelta.
             carried: list[str] = []
@@ -1241,7 +1269,12 @@ class CursesView(MenuIO):
             self._panel_marker = None
             self._detail_marker = None
             focus = focusable_indices(self.panel)
-            if self._selected_marker is not None:
+            inline_repaint = title == "/config" and previous_title == "/config"
+            if inline_repaint:
+                # Edición en el lugar (InlineEdit): el panel se arma línea por
+                # línea, así que se conserva el cursor y se valida en _prompt_loop.
+                pass
+            elif self._selected_marker is not None:
                 for i, raw in enumerate(focus):
                     if row_marker(self.panel, raw) == self._selected_marker:
                         self._list_cursor = i

@@ -318,7 +318,9 @@ class MenusTest(unittest.TestCase):
         self.io.answers = ["volver"]
         dispatch(self.state, "config")
         text = self.io.text()
-        self.assertIn("Ajustes conductuales y paletas", text)
+        self.assertIn("-- /config --", text)
+        self.assertIn("Tema", text)
+        self.assertNotIn("(en caliente)", text)
         for secret in ("sk-super-secreto-1234", "****1234", "groq", "api.groq.com", "m1"):
             self.assertNotIn(secret, text)
         self.assertEqual(self.io.answers, [])
@@ -597,8 +599,8 @@ class MenusTest(unittest.TestCase):
         self.state.io = io
         dispatch(self.state, "config")
         text = io.text()
-        self.assertIn("Tema inválido", text)
-        self.assertIn("[OK] theme: dusk", text)
+        self.assertIn("Elegí uno de:", text)
+        self.assertIn("[OK] Tema: Atardecer", text)
         self.assertEqual(self.store.get_config().theme, "dusk")
         self.assertEqual(self.connection.config.theme, "dusk")
         self.assertEqual(len(io.applied), 1)
@@ -628,7 +630,7 @@ class MenusTest(unittest.TestCase):
         ]
         dispatch(self.state, "config")
         text = self.io.text()
-        self.assertIn("[OK] show_icons: off", text)
+        self.assertIn("[OK] Iconos en Z1: No", text)
         self.assertIs(self.store.get_config().show_icons, True)
         self.assertIs(self.connection.config.show_icons, True)
 

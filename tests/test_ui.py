@@ -864,7 +864,7 @@ class ViewsTest(unittest.TestCase):
         self.assertTrue(view._pairs["info"])
 
 
-    def test_config_tui_flow_edit_from_row_to_bar(self):
+    def test_config_tui_inline_edit_hot_reloads_without_closing(self):
         temp = tempfile.TemporaryDirectory()
         try:
             root = Path(temp.name)
@@ -872,8 +872,65 @@ class ViewsTest(unittest.TestCase):
                 store = Store(root / "yoke.db")
                 session = Session.new(str(root))
                 connection = Connection()
-                screen = _FakeWindow(keys=["\n", "\n", *"dusk", "\n", "\x1b"])
+                keys = ["\n", *([curses.KEY_DOWN] * 12), "\n", "\x1b"]
+                screen = _FakeWindow(keys=keys)
                 view = _view(screen)
+                view._no_color = False
+                view._colors = True
+                with mock.patch.object(curses, "COLORS", 256, create=True), mock.patch.object(
+                    curses, "init_pair"
+                ):
+                    state = ShellState(
+                        store=store,
+                        registry=Registry(store),
+                        session=session,
+                        session_path=root / f"{session.id}.json",
+                        connection=connection,
+                        gate=TerminalGate(view),
+                        io=view,
+                    )
+                    dispatch(state, "config")
+                    self.assertEqual(store.get_config().theme, "dusk")
+                    self.assertEqual(view._effective_theme, "dusk")
+                self.assertIs(store.get_config().show_icons, False)
+                self.assertFalse(view.show_icons)
+                self.assertIsNone(view._close_after)
+                drawn = _drawn(screen)
+                self.assertIn("Tema                      : Atardecer", drawn)
+                self.assertIn("Iconos en Z1              : No", drawn)
+                self.assertNotIn("(en caliente)", drawn)
+                self.assertNotIn("show_icons", drawn)
+                self.assertNotIn("Ajustes conductuales", drawn)
+                self.assertEqual(screen.hlines[0], 1)
+        finally:
+            temp.cleanup()
+
+    def test_config_tui_inline_steps_and_numeric_field(self):
+        temp = tempfile.TemporaryDirectory()
+        try:
+            root = Path(temp.name)
+            with mock.patch.dict("os.environ", {"XDG_DATA_HOME": str(root), "NO_COLOR": "1"}):
+                store = Store(root / "yoke.db")
+                connection = Connection()
+                session = Session.new(str(root))
+                # Fila 1: ← de Clásico a Monocromático; fila 9: Enter abre campo;
+                # fila 13: → apaga iconos. El cursor queda en la fila editada.
+                keys = [
+                    curses.KEY_LEFT,
+                    *([curses.KEY_DOWN] * 8), "\n", *"45", "\n",
+                    *([curses.KEY_DOWN] * 4), curses.KEY_RIGHT,
+                    "\x1b",
+                ]
+                screen = _FakeWindow(keys=keys)
+                view = _view(screen)
+                frames: list[str] = []
+                original_render = view.render
+
+                def capture(*args, **kwargs):
+                    frames.append(_drawn(screen))
+                    return original_render(*args, **kwargs)
+
+                view.render = capture
                 state = ShellState(
                     store=store,
                     registry=Registry(store),
@@ -884,8 +941,13 @@ class ViewsTest(unittest.TestCase):
                     io=view,
                 )
                 dispatch(state, "config")
-                self.assertEqual(store.get_config().theme, "dusk")
-                self.assertIn("theme: dusk", _drawn(screen))
+                config = store.get_config()
+                self.assertEqual(config.theme, "mono")
+                self.assertEqual(config.request_timeout, 45.0)
+                self.assertIs(config.show_icons, False)
+                drawn = _drawn(screen)
+                self.assertTrue(any("1–600" in frame for frame in frames))
+                self.assertIn("▸   - Iconos en Z1              : No", drawn)
         finally:
             temp.cleanup()
 
