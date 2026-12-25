@@ -318,7 +318,7 @@ class MenusTest(unittest.TestCase):
         self.io.answers = ["volver"]
         dispatch(self.state, "config")
         text = self.io.text()
-        self.assertIn("Ajustes generales de Yoke", text)
+        self.assertIn("Ajustes conductuales y paletas", text)
         for secret in ("sk-super-secreto-1234", "****1234", "groq", "api.groq.com", "m1"):
             self.assertNotIn(secret, text)
         self.assertEqual(self.io.answers, [])
@@ -580,6 +580,61 @@ class MenusTest(unittest.TestCase):
     def test_mask_key(self) -> None:
         self.assertEqual(mask_key("sk-1234"), "****1234")
         self.assertEqual(mask_key(""), "(sin key)")
+
+
+    def test_config_edits_theme_and_validates_input(self) -> None:
+        class _RecordingIO(ScriptedIO):
+            def __init__(self, answers: list[str]) -> None:
+                super().__init__(answers)
+                self.applied: list[Config] = []
+
+            def set_config(self, config: Config) -> None:
+                self.applied.append(config)
+
+        io = _RecordingIO(
+            ["editar", "1", "inexistente", "editar", "1", "dusk", "volver"]
+        )
+        self.state.io = io
+        dispatch(self.state, "config")
+        text = io.text()
+        self.assertIn("Tema inválido", text)
+        self.assertIn("[OK] theme: dusk", text)
+        self.assertEqual(self.store.get_config().theme, "dusk")
+        self.assertEqual(self.connection.config.theme, "dusk")
+        self.assertEqual(len(io.applied), 1)
+        self.assertEqual(io.applied[0].theme, "dusk")
+        self.assertEqual(io.answers, [])
+
+    def test_config_sets_bool_int_and_restores_default(self) -> None:
+        self.io.answers = [
+            "editar", "2", "on",
+            "editar", "9", "12.5",
+            "editar", "12", "7",
+            "editar", "12", "-",
+            "volver",
+        ]
+        dispatch(self.state, "config")
+        config = self.store.get_config()
+        self.assertIs(config.show_commands_in_z1, True)
+        self.assertEqual(config.request_timeout, 12.5)
+        self.assertEqual(self.connection.timeout, 12.5)
+        self.assertEqual(config.suggestions_limit, 5)  # '-' restaura default
+
+    def test_model_cache_ttl_reuses_catalog_across_visits(self) -> None:
+        config = self.store.get_config()
+        config.models_cache_ttl = 60
+        self.store.save_config(config)
+        calls = []
+
+        def models_fn(base_url, api_key, timeout=60):
+            calls.append(timeout)
+            return ["m1"]
+
+        self.state.models_fn = models_fn
+        self.io.answers = ["volver", "volver"]
+        dispatch(self.state, "model")
+        dispatch(self.state, "model")
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

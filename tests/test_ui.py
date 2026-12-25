@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from yoke.cli import _banner, _process_line
 from yoke.connection import Connection
 from yoke.db import DEFAULT_BASE_URL, Config, Store
 from yoke.gate import ScriptedGate, TerminalGate
@@ -255,14 +256,17 @@ class ViewsTest(unittest.TestCase):
         view.live("  [RUN] bash: git status", "run")
         view.live("  [DEGRADADO] unsupported: x", "degraded")
         drawn = _drawn(screen)
-        self.assertIn("Yoke 0.15.0", drawn)
+        self.assertIn("Yoke v0.15.0", drawn)
         self.assertIn("sesión: abc", drawn)
-        self.assertIn("turnos: 2", drawn)
+        self.assertIn("groq: m1", drawn)
+        self.assertIn("cwd: /tmp | turnos: 2", drawn)
+        self.assertNotIn("modo:", screen.cells[(0, 0)][0])
+        self.assertNotIn("herramientas:", _drawn(screen))
         self.assertIn("[RUN] bash: git status", drawn)
         self.assertIn("[DEGRADADO] unsupported: x", drawn)
         self.assertEqual(len(screen.hlines), 2)  # estado | Z2/Z3 (sin contenido en Z2)
         self.assertEqual(screen.hlines, [2, 21])
-        self.assertEqual(screen.cells[(22, 0)][0], "> ")
+        self.assertEqual(screen.cells[(22, 0)][0], "[manual] > ")
 
     def test_effort_shows_bullets_without_numbers_and_enter_applies_option(self):
         screen = _FakeWindow(keys=[curses.KEY_DOWN, "\n"])
@@ -569,14 +573,14 @@ class ViewsTest(unittest.TestCase):
         view = _view(screen)
         view.render()
         self.assertEqual(screen.hlines, [2, 21])
-        self.assertEqual(screen.cells[(22, 0)][0], "> ")
+        self.assertEqual(screen.cells[(22, 0)][0], "[manual] > ")
 
         commands = sorted("/" + name for name in (*MENUS, "quit", "exit"))
         view.render(_LineEdit("/"), commands, False)
         self.assertEqual(len(screen.hlines), 3)
         self.assertGreater(screen.hlines[1], 3)
         self.assertEqual(screen.hlines[2], 21)
-        self.assertTrue(screen.cells[(22, 0)][0].startswith("> "))
+        self.assertTrue(screen.cells[(22, 0)][0].startswith("[manual] > "))
 
         _tools_panel(view)
         view.render(in_menu=True)
@@ -753,7 +757,7 @@ class ViewsTest(unittest.TestCase):
         help_frame = next(frame for frame in frames if "atajos · ↑↓" in frame[1])
         self.assertEqual(len(help_frame[0]), 3)
         self.assertEqual(help_frame[0][-1], 21)
-        self.assertEqual(help_frame[2], "> ")
+        self.assertEqual(help_frame[2], "[manual] > ")
 
         view.render = original
         view._help_open = False
@@ -761,7 +765,7 @@ class ViewsTest(unittest.TestCase):
         view.render()
         self.assertIn("[!] eliminar", _drawn(screen))
         self.assertEqual(screen.hlines[-1], 21)
-        self.assertEqual(screen.cells[(22, 0)][0], "> ")
+        self.assertEqual(screen.cells[(22, 0)][0], "[manual] > ")
         view._delete_cartel = None
 
         proposal = Proposal("bash", {"command": "ls"}, "/tmp", 60, "desc", Risk.EXEC)
@@ -771,7 +775,7 @@ class ViewsTest(unittest.TestCase):
         self.assertIn("[RUN] bash: ls", drawn)
         self.assertIn("risk: EXEC", drawn)
         self.assertEqual(screen.hlines[-1], 21)
-        self.assertEqual(screen.cells[(22, 0)][0], "> ")
+        self.assertEqual(screen.cells[(22, 0)][0], "[manual] > ")
 
     def test_run_turn_emits_to_injected_view_without_changing_behavior(self):
         temp = tempfile.TemporaryDirectory()
@@ -788,6 +792,133 @@ class ViewsTest(unittest.TestCase):
             self.assertEqual(answer, "No se pudo manejar la petición: hola")
             self.assertEqual(session.turnos[0].degradacion, "unsupported")
             self.assertEqual(view.live_lines[0], ("  [DEGRADADO] unsupported: hola", "degraded"))
+        finally:
+            temp.cleanup()
+
+
+    def test_dialogue_styles_notes_and_mode_label_attr(self):
+        screen = _FakeWindow(keys=["\n"])
+        view = _view(screen)
+        view.set_status(mode="automatic")
+        view.live("> que herramientas tenés")
+        view.live("read, write, edit, search, list y bash", "response")
+        view.live("  [INFO] nota informativa", "info")
+        view.live("  [WARN] no se pudo cargar", "degraded")
+        self.assertEqual(view.transcript[0], ("> que herramientas tenés", ""))
+        self.assertEqual(
+            view.transcript[1],
+            ("read, write, edit, search, list y bash", "response"),
+        )
+        self.assertEqual(view.transcript[2], ("  [INFO] nota informativa", "info"))
+        self.assertEqual(view.transcript[3], ("  [WARN] no se pudo cargar", "warn"))
+        view.render()
+        self.assertEqual(screen.cells[(22, 0)][0], "[auto] > ")
+        label_attr = screen.cells[(22, 0)][1]
+        self.assertTrue(label_attr & curses.A_BOLD)
+        self.assertEqual(view._attr("text"), 0)
+        self.assertTrue(view._attr("response") & curses.A_DIM)
+        self.assertFalse(view._attr("response") & (curses.A_BOLD | curses.A_UNDERLINE))
+
+    def test_show_commands_in_z1_and_transcript_cap(self):
+        screen = _FakeWindow()
+        view = _view(screen)
+        config = Config(show_commands_in_z1=False, transcript_max_lines=2)
+        view.set_config(config)
+        self.assertEqual(view.read_line("> "), "")
+        view.live("[INFO] uno")
+        view.live("[INFO] dos")
+        view.live("[INFO] tres")
+        rows = view._transcript_rows(80)
+        self.assertEqual([text for text, _ in rows], ["[INFO] dos", "[INFO] tres"])
+
+        commands = sorted("/" + name for name in (*MENUS, "quit", "exit"))
+        screen2 = _FakeWindow(keys=["/", "\n"])
+        hidden = _view(screen2)
+        hidden.set_config(Config(show_commands_in_z1=False))
+        self.assertTrue(hidden.read_line("> ").startswith("/"))
+        self.assertFalse(any("/help" in text for text, _ in hidden.transcript))
+
+        screen3 = _FakeWindow(keys=["/", "\n"])
+        shown = _view(screen3)
+        shown.set_config(Config(show_commands_in_z1=True))
+        shown.read_line("> ")
+        self.assertTrue(any(text.endswith("/" + sorted(MENUS)[0]) or "/help" in text for text, _ in shown.transcript))
+
+    def test_suggestions_limit_and_theme_256(self):
+        screen = _FakeWindow()
+        view = _view(screen)
+        view.set_config(Config(suggestions_limit=3))
+        commands = sorted("/" + name for name in (*MENUS, "quit", "exit"))
+        _height, kind, payload = view._zone2_plan(80, _LineEdit("/"), commands)
+        self.assertEqual(kind, "box")
+        rows = payload[0]
+        self.assertIn("comandos 1-3", rows[0][0])
+        view._no_color = False
+        view._colors = True
+        with mock.patch.object(curses, "COLORS", 256, create=True), mock.patch.object(
+            curses, "init_pair"
+        ):
+            view.set_config(Config(theme="dusk"))
+        self.assertEqual(view._effective_theme, "dusk")
+        self.assertTrue(view._pairs["info"])
+
+
+    def test_config_tui_flow_edit_from_row_to_bar(self):
+        temp = tempfile.TemporaryDirectory()
+        try:
+            root = Path(temp.name)
+            with mock.patch.dict("os.environ", {"XDG_DATA_HOME": str(root), "NO_COLOR": "1"}):
+                store = Store(root / "yoke.db")
+                session = Session.new(str(root))
+                connection = Connection()
+                screen = _FakeWindow(keys=["\n", "\n", *"dusk", "\n", "\x1b"])
+                view = _view(screen)
+                state = ShellState(
+                    store=store,
+                    registry=Registry(store),
+                    session=session,
+                    session_path=root / f"{session.id}.json",
+                    connection=connection,
+                    gate=TerminalGate(view),
+                    io=view,
+                )
+                dispatch(state, "config")
+                self.assertEqual(store.get_config().theme, "dusk")
+                self.assertIn("theme: dusk", _drawn(screen))
+        finally:
+            temp.cleanup()
+
+
+    def test_greeting_and_dialogue_classes_in_live(self):
+        temp = tempfile.TemporaryDirectory()
+        try:
+            root = Path(temp.name)
+            store = Store(root / "yoke.db")
+            session = Session.new(str(root))
+            registry = Registry(store)
+            view = _CaptureView()
+            connection = Connection()
+            with mock.patch("builtins.print") as printed:
+                _banner(session, root / "session.json", view, connection)
+            self.assertEqual(
+                [str(c.args[0]) for c in printed.call_args_list],
+                ["Yoke está listo, ¿que hacemos hoy?"],
+            )
+            self.assertIn("[INFO] sin conexión", view.live_lines[0][0])
+            self.assertEqual(view.live_lines[0][1], "info")
+            view.live_lines.clear()
+            with mock.patch("yoke.cli.run_turn", return_value="respuesta del modelo"):
+                _process_line(
+                    session, registry, ScriptedGate([]), None,
+                    root / "session.json", "hola", view=view,
+                )
+            self.assertEqual(
+                view.live_lines, [("respuesta del modelo", "response")]
+            )
+            screen = _FakeWindow(keys=[*"hola", "\n"])
+            tui = _view(screen)
+            tui.read_line("> ")
+            self.assertIn(("> hola", ""), tui.transcript)
         finally:
             temp.cleanup()
 

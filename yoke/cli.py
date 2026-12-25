@@ -5,7 +5,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from . import __version__
+from . import __version__  # reexportado: tests y llamadores lo leen desde yoke.cli
 from .connection import Connection, LiveClient, connection_from_env
 from .db import Store
 from .gate import TerminalGate
@@ -44,7 +44,7 @@ def _render_session_history(session: Session, view) -> None:
     """Restaura el historial visible de una sesión en la transcripción (Z1)."""
     if not session.turnos:
         return
-    emit(view, f"[sesión restaurada: {len(session.turnos)} turnos]", "muted")
+    emit(view, f"[INFO] sesión restaurada: {len(session.turnos)} turnos", "info")
     for turno in session.turnos:
         emit(view, f"> {turno.peticion}", "")
         for accion in turno.acciones:
@@ -59,29 +59,22 @@ def _render_session_history(session: Session, view) -> None:
         if turno.degradacion:
             emit(view, f"[DEGRADADO] {turno.degradacion}", "degraded")
         if turno.resultado:
-            emit(view, turno.resultado, "")
+            emit(view, turno.resultado, "response")
 
 
 def _banner(
     session: Session,
-    registry: Registry,
     session_path: Path,
     view,
     connection: Connection | None = None,
 ) -> None:
-    lines = [
-        f"Yoke {__version__}",
-        f"sesión: {session.id}  {session_path}",
-        f"cwd: {session.cwd}",
-        f"operador: IA ({session.model or 'sin modelo'})  modo: {session.mode}",
-        "herramientas: " + ", ".join(m.name for m in registry.active()),
-    ]
+    view.banner(["Yoke está listo, ¿que hacemos hoy?"])
     if connection is not None and connection.client() is None:
-        lines.append(
-            "sin conexión: usá /provider y /model para configurar el operador IA."
+        emit(
+            view,
+            "[INFO] sin conexión: usá /provider y /model para configurar el operador IA.",
+            "info",
         )
-    lines.append("escribí /help para comandos; /quit para salir.\n")
-    view.banner(lines)
     _render_session_history(session, view)
 
 
@@ -133,7 +126,7 @@ def _process_line(
     except YokeError as exc:
         emit(view, f"Error: {exc}")
         return "ok"
-    emit(view, answer)
+    emit(view, answer, "response")
     return "ok"
 
 
@@ -195,29 +188,35 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="yoke")
     parser.add_argument("--session", type=Path, help="Archivo JSON de sesión.")
     parser.add_argument(
-        "--mode", choices=["manual", "automatic"], default="manual"
+        "--mode", choices=["manual", "automatic"], default=None
     )
-    parser.add_argument("--cwd", default=os.getcwd())
+    parser.add_argument("--cwd", default=None)
     parser.add_argument("--once", help="Procesa una entrada y sale.")
     args = parser.parse_args(argv)
+
+    store = Store()
+    config = store.get_config()
+    cwd = args.cwd or config.default_cwd or os.getcwd()
+    mode = args.mode or config.default_mode or "manual"
+    if not Path(cwd).is_dir():
+        cwd = os.getcwd()
 
     if args.session and args.session.exists():
         session = Session.load(args.session)
         session_path = args.session
     else:
         session_path = args.session
-        if session_path is None:
-            session_path = _last_session_for_cwd(args.cwd)
+        if session_path is None and config.restore_last_session:
+            session_path = _last_session_for_cwd(cwd)
         if session_path and session_path.exists():
             session = Session.load(session_path)
         else:
-            session = Session.new(args.cwd, args.mode)
+            session = Session.new(cwd, mode)
             session_path = session_path or (
                 default_session_dir() / f"{session.id}.json"
             )
             session.save(session_path)
 
-    store = Store()
     registry = Registry(store)
     connection = connection_from_env(store, session)
     live_client = LiveClient(connection)
@@ -252,13 +251,14 @@ def main(argv: list[str] | None = None) -> int:
         def _attach(tui_view):
             state.io = tui_view
             gate.view = tui_view
+            tui_view.set_config(store.get_config())
             try:
                 tui_view.history = store.load_prompt_history()
             except (OSError, sqlite3.Error) as exc:
                 tui_view.history = []
-                tui_view.live(f"[WARN] No se pudo cargar historial: {exc}", "degraded")
+                tui_view.live(f"[WARN] No se pudo cargar historial: {exc}", "warn")
             tui_view._persist_prompt_history = store.append_prompt_history
-            _banner(session, registry, state.session_path, tui_view, connection)
+            _banner(session, state.session_path, tui_view, connection)
             return _repl(state, live_client)
 
         result = run_tui(_attach)
@@ -268,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
         plain = PlainView()
         state.io = plain
         gate.view = plain
-        _banner(session, registry, state.session_path, plain, connection)
+        _banner(session, state.session_path, plain, connection)
         _repl(state, live_client)
 
     session.save(state.session_path)

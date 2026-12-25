@@ -15,8 +15,10 @@ import textwrap
 from dataclasses import dataclass
 
 from . import __version__, menus
+from .db import Config
 from .menus import MenuIO
 from .models import Proposal
+from .palettes import PALETTE_NAMES, canonical_token, effective_palette
 
 try:
     import curses
@@ -222,7 +224,7 @@ class CursesView(MenuIO):
     entrada textual que recibía `input`, sin tocar lógica ni modo plano.
     """
 
-    def __init__(self, stdscr) -> None:
+    def __init__(self, stdscr, config: Config | None = None) -> None:
         self._stdscr = stdscr
         stdscr.keypad(True)
         if curses is not None:
@@ -231,15 +233,23 @@ class CursesView(MenuIO):
             except curses.error:
                 pass
         self._unicode = self._detect_unicode()
+        self._no_color = bool(os.environ.get("NO_COLOR"))
         self._colors = False
         self._pairs: dict[str, int] = {}
-        if curses is not None and not os.environ.get("NO_COLOR"):
+        self.theme = "classic"
+        self._effective_theme = "classic"
+        self.show_commands_in_z1 = False
+        self.transcript_max_lines = 0
+        self.suggestions_limit = MAX_SUGGESTIONS
+        if config is not None:
+            self.set_config(config)
+        elif curses is not None:
             try:
-                if curses.has_colors():
+                if not self._no_color and curses.has_colors():
                     curses.start_color()
                     curses.use_default_colors()
-                    self._init_colors()
                     self._colors = True
+                self._init_colors()
             except curses.error:
                 self._colors = False
         self.transcript: list[tuple[str, str]] = []
@@ -285,28 +295,48 @@ class CursesView(MenuIO):
             return False
 
     def _init_colors(self) -> None:
-        palette = {
-            "ok": curses.COLOR_GREEN,
-            "error": curses.COLOR_RED,
-            "cancel": curses.COLOR_YELLOW,
-            "degraded": curses.COLOR_MAGENTA,
-            "run": curses.COLOR_CYAN,
-            "muted": curses.COLOR_BLUE,
-        }
-        for index, (name, color) in enumerate(palette.items(), 1):
-            try:
-                curses.init_pair(index, color, -1)
-                self._pairs[name] = curses.color_pair(index)
-            except curses.error:
-                pass
+        if curses is None:
+            return
+        colors = getattr(curses, "COLORS", 0)
+        self._effective_theme, spec = effective_palette(
+            self.theme, colors, no_color=self._no_color
+        )
+        self._pairs = {}
+        pair_index = 1
+        for token, (color, attrs) in spec.items():
+            bits = 0
+            for name in attrs:
+                bits |= getattr(curses, f"A_{name.upper()}", 0)
+            if color is not None and self._colors:
+                try:
+                    curses.init_pair(pair_index, color, -1)
+                    bits |= curses.color_pair(pair_index)
+                    pair_index += 1
+                except curses.error:
+                    pass
+            self._pairs[token] = bits
 
     def _attr(self, style: str, bold: bool = False) -> int:
         if curses is None:
             return 0
-        attr = self._pairs.get(style, 0) if self._colors else 0
+        token = canonical_token(style)
+        attr = self._pairs.get(token, 0) if self._pairs else 0
         if bold:
             attr |= curses.A_BOLD
+        if style == "section":
+            attr |= curses.A_UNDERLINE
         return attr
+
+    def set_config(self, config: Config) -> None:
+        """Aplica en caliente los ajustes que afectan a la TUI."""
+        theme = config.theme if config.theme in PALETTE_NAMES else "classic"
+        theme_changed = theme != self.theme
+        self.theme = theme
+        self.show_commands_in_z1 = bool(config.show_commands_in_z1)
+        self.transcript_max_lines = max(0, int(config.transcript_max_lines))
+        self.suggestions_limit = max(3, min(8, int(config.suggestions_limit)))
+        if theme_changed or not self._pairs:
+            self._init_colors()
 
     def _cursor(self) -> str:
         return "▸" if self._unicode else ">"
@@ -346,6 +376,8 @@ class CursesView(MenuIO):
             ) or [""]
             for index, part in enumerate(wrapped):
                 rows.append((part if index == 0 else "  " + part.lstrip(), style))
+        if self.transcript_max_lines > 0:
+            rows = rows[-self.transcript_max_lines :]
         return rows
 
     def _contextual_actions(
@@ -366,6 +398,8 @@ class CursesView(MenuIO):
                 ("buscar", "buscar", ""),
                 ("volver", "volver", ""),
             ]
+        if title == "/config":
+            return [("editar", "editar", ""), ("volver", "volver", "")]
         if items and self._selected_marker is not None:
             actions: list[tuple[str, str, str]] = []
             if title == "/session":
@@ -509,7 +543,7 @@ class CursesView(MenuIO):
         if self._help_open:
             capacity = max(1, max_h - 3)
             start = max(0, min(self._help_scroll, max(0, len(SHORTCUTS) - capacity)))
-            rows = [(" atajos · ↑↓ desplazar · otra tecla cierra", "muted")]
+            rows = [(" atajos · ↑↓ desplazar · otra tecla cierra", "info")]
             rows.extend((f" {name:<14} {description}", "") for name, description in SHORTCUTS[start : start + capacity])
             return min(len(rows) + 2, max_h), "box", (rows, min(cols - 6, 96))
         if self._delete_cartel is not None:
@@ -518,18 +552,18 @@ class CursesView(MenuIO):
             rows = [
                 (" [!] eliminar", "cancel"),
                 (f" {title}: {label}"[: width - 4], ""),
-                (" Enter confirma · cualquier otra tecla cancela", "muted"),
+                (" Enter confirma · cualquier otra tecla cancela", "info"),
             ]
             return min(len(rows) + 2, max_h), "box", (rows, width)
         if self._overlay is not None:
             return min(7, max_h), "overlay", self._overlay[1]
         if matches and edit and edit.buffer.startswith("/"):
             capacity = max(1, max_h - 3)
-            size = min(MAX_SUGGESTIONS, capacity)
+            size = min(self.suggestions_limit, capacity)
             start, end = suggestion_page(matches, self._suggest_cursor, size)
             visible = matches[start:end]
             rows = [
-                (self._hint(f" comandos {start + 1}-{end}/{len(matches)} · ↑↓ elegir · Enter enviar"), "muted")
+                (self._hint(f" comandos {start + 1}-{end}/{len(matches)} · ↑↓ elegir · Enter enviar"), "info")
             ]
             for offset, name in enumerate(visible):
                 mark = self._cursor() if start + offset == self._suggest_cursor else " "
@@ -568,22 +602,16 @@ class CursesView(MenuIO):
             0,
             0,
             (
-                f"Yoke {__version__} | sesión: {status.get('session', '?')} | "
-                f"modo: {status.get('mode', '?')} | "
-                f"provider: {status.get('provider', '?')} | "
-                f"modelo: {status.get('model', '?')}"
+                f"Yoke v{__version__} | sesión: {status.get('session', '?')} | "
+                f"{status.get('provider', '?')}: {status.get('model', '?')}"
             ),
-            self._attr("muted", bold=True),
+            self._attr("info", bold=True),
         )
         self._put(
             1,
             0,
-            (
-                f"cwd: {status.get('cwd', '?')} | "
-                f"turnos: {status.get('turnos', '0')} | "
-                f"herramientas: {status.get('herramientas', '0')}"
-            ),
-            self._attr("muted"),
+            f"cwd: {status.get('cwd', '?')} | turnos: {status.get('turnos', '0')}",
+            self._attr("info"),
         )
         self._hline(2)
 
@@ -608,7 +636,7 @@ class CursesView(MenuIO):
             indicator = f" ↑ {offset} línea{'s' if offset != 1 else ''} arriba · RePg/ReAv o Ctrl+B/F "
             indicator = indicator[: max(0, cols - 2)]
             x = max(1, cols - len(indicator) - 1)
-            self._put(top, x, indicator, self._attr("muted"))
+            self._put(top, x, indicator, self._attr("info"))
 
     def _draw_prompt(
         self, z3_top: int, lines: int, cols: int, edit: _LineEdit | None,
@@ -618,8 +646,13 @@ class CursesView(MenuIO):
         role = "menu" if in_menu else self._role
         prompt_text = getattr(self, "_current_prompt", "")
         label = prompt_label(role, self._unicode, prompt_text)
+        if role == "prompt":
+            mode = self.status.get("mode", "manual")
+            short = "auto" if mode == "automatic" else "manual"
+            label = f"[{short}] {label}"
         self._put(lines - 2, 0, " " * (cols - 1))
-        self._put(lines - 2, 0, label + (edit.buffer if edit else ""), self._attr(""))
+        self._put(lines - 2, 0, label, self._attr("info", bold=True))
+        self._put(lines - 2, len(label), edit.buffer if edit else "", self._attr("text"))
         if matches and edit and edit.buffer.startswith("/"):
             hint = "↑↓/RePg elegir · Enter enviar · Tab completar · Esc cerrar"
             compact = "↑↓ elegir · Enter · Tab · Esc"
@@ -659,7 +692,7 @@ class CursesView(MenuIO):
                         shown += extra
                         break
         self._put(lines - 1, 0, " " * (cols - 1))
-        self._put(lines - 1, 0, shown, self._attr("muted"))
+        self._put(lines - 1, 0, shown, self._attr("info"))
 
     def _contextual_hint(self, prompt: str, menu: bool, title: str) -> str:
         """Ayuda de la última línea de Z3: acción/modo + texto real del prompt.
@@ -704,16 +737,20 @@ class CursesView(MenuIO):
         elif kind == "panel":
             visible_rows, buttons, hidden = payload  # type: ignore[misc]
             for index, (text, style, selected) in enumerate(visible_rows):
-                attr = self._attr("muted" if selected else style, bold=selected or style == "section")
+                attr = self._attr("info" if selected else style, bold=selected or style == "section")
                 if style == "section" and curses is not None:
                     attr |= curses.A_UNDERLINE
                 if selected and curses is not None:
                     attr |= curses.A_REVERSE
                 self._put(z2_top + index, 0, " " * (cols - 1))
-                self._put(z2_top + index, 1, text, attr)
+                if self._colors and text.startswith("  *"):
+                    self._put(z2_top + index, 1, "  *", self._attr("ok", bold=True))
+                    self._put(z2_top + index, 4, text[3:], attr)
+                else:
+                    self._put(z2_top + index, 1, text, attr)
             if buttons:
                 self._put(z2_top + len(visible_rows), 0, " " * (cols - 1))
-                self._put(z2_top + len(visible_rows), 1, buttons, self._attr("muted", bold=True))
+                self._put(z2_top + len(visible_rows), 1, buttons, self._attr("info", bold=True))
 
     def _draw_box(self, top: int, left: int, width: int, rows: list[tuple[str, str]]) -> None:
         if curses is None:
@@ -723,7 +760,7 @@ class CursesView(MenuIO):
         tl, tr = ("┌", "┐") if self._unicode else ("+", "+")
         bl, br = ("└", "┘") if self._unicode else ("+", "+")
         inner = max(1, width - 2)
-        self._put(top, left, tl + h * (width - 2) + tr, self._attr("muted"))
+        self._put(top, left, tl + h * (width - 2) + tr, self._attr("info"))
         for index, (text, style) in enumerate(rows):
             self._put(
                 top + 1 + index,
@@ -731,7 +768,7 @@ class CursesView(MenuIO):
                 v + text[:inner].ljust(inner) + v,
                 self._attr(style, bold=style == "cancel"),
             )
-        self._put(top + len(rows) + 1, left, bl + h * (width - 2) + br, self._attr("muted"))
+        self._put(top + len(rows) + 1, left, bl + h * (width - 2) + br, self._attr("info"))
 
     def render(self, edit: _LineEdit | None = None, matches: list[str] | None = None,
                in_menu: bool = False) -> None:
@@ -767,11 +804,11 @@ class CursesView(MenuIO):
             left,
             box_w,
             [
-                (f"[RUN] {format_action(proposal.tool, proposal.arguments)}", ""),
+                (f"[RUN] {format_action(proposal.tool, proposal.arguments)}", "run"),
                 (f"risk: {proposal.risk.value.upper()} | cwd: {proposal.cwd}", "cancel"),
                 ("", ""),
                 (highlighted, ""),
-                ("o/a/c o ←→ + enter | esc = cancel", "muted"),
+                ("o/a/c o ←→ + enter | esc = cancel", "info"),
             ],
         )
 
@@ -929,7 +966,7 @@ class CursesView(MenuIO):
                 # Mientras navegás historial, ↑/↓ siguen siendo historial (no sugerencias).
                 if key in nav_keys and not (edit.history is not None and key in (getattr(curses, 'KEY_UP', None), getattr(curses, 'KEY_DOWN', None))):
                     delta = -1 if key in (curses.KEY_UP, curses.KEY_PPAGE) else 1
-                    page = MAX_SUGGESTIONS if key in (curses.KEY_PPAGE, curses.KEY_NPAGE) else 1
+                    page = self.suggestions_limit if key in (curses.KEY_PPAGE, curses.KEY_NPAGE) else 1
                     self._suggest_cursor = (self._suggest_cursor + delta * page) % len(matches)
                     continue
                 if key == "\x1b":
@@ -949,7 +986,8 @@ class CursesView(MenuIO):
                     self._suggest_cursor = index % len(matches)
                     continue
                 if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER):
-                    return self._submit(matches[self._suggest_cursor], history, prompt_label(self._role, self._unicode, prompt))
+                    chosen = matches[self._suggest_cursor]
+                    return self._submit(chosen, history, self._echo_label(chosen, False, prompt))
             elif menu and not edit.buffer:
                 if key == "?":
                     self._help_open = True
@@ -1091,8 +1129,9 @@ class CursesView(MenuIO):
                 continue
             if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER):
                 if edit.buffer.strip():
-                    label = None if menu else prompt_label(self._role, self._unicode, prompt)
-                    return self._submit(edit.buffer, history, label)
+                    return self._submit(
+                        edit.buffer, history, self._echo_label(edit.buffer, menu, prompt)
+                    )
                 return "" if not menu else "volver"
             if key == "\x1b":
                 return "volver" if menu else ""
@@ -1117,6 +1156,14 @@ class CursesView(MenuIO):
                 self._suggest_dismissed = False
                 continue
 
+    def _echo_label(self, line: str, menu: bool, prompt: str) -> str | None:
+        """Rotulación del eco en Z1; None oculta los `/comandos` si está apagado."""
+        if menu or (
+            not self.show_commands_in_z1 and line.lstrip().startswith("/")
+        ):
+            return None
+        return prompt_label(self._role, self._unicode, prompt)
+
     def _submit(self, line: str, history: list[str], echo_label: str | None = None) -> str:
         if line.strip():
             self._add_history(history, line)
@@ -1127,9 +1174,12 @@ class CursesView(MenuIO):
                 except (OSError, sqlite3.Error) as exc:
                     if not self._history_warned:
                         self._history_warned = True
-                        self.live(f"[WARN] No se pudo guardar historial: {exc}", "degraded")
+                        self.live(f"[WARN] No se pudo guardar historial: {exc}", "warn")
         if echo_label is not None:
             self.live(echo_label + line, "")
+        else:
+            # Sin eco en Z1, igual repintamos para cerrar la ventanita de `/`.
+            self.render()
         return line
 
     def out(self, text: str = "") -> None:
@@ -1233,7 +1283,9 @@ class CursesView(MenuIO):
             command = self._pending_command
             self._pending_command = None
             self._command = command.split()[0] if command.startswith("/") else None
-            return self._submit(command, self.history, prompt_label("prompt", self._unicode))
+            return self._submit(
+                command, self.history, self._echo_label(command, False, "> ")
+            )
         self.panel = []
         self._prev_title = ""
         self._subaction = None
@@ -1250,8 +1302,12 @@ class CursesView(MenuIO):
         return line
 
     def live(self, text: str = "", style: str = "") -> None:
-        if not style:
-            style = status_style(text)
+        marker = status_style(text)
+        if marker:
+            style = marker  # el símbolo manda sobre el estilo del llamador
+        # Sin marcador se respeta el estilo de quien emite: `text` para el eco
+        # del usuario, `response` (texto tenue sin color) para el modelo;
+        # `[INFO]` solo lo agrega explícitamente una nota de Yoke.
         self.transcript.append((text, style))
         self._scroll = 0
         if self._overlay is None:
@@ -1259,7 +1315,7 @@ class CursesView(MenuIO):
 
     def banner(self, lines: list[str]) -> None:
         if lines:
-            self.live(lines[-1], "muted")
+            self.live(lines[-1])
 
     def confirm(self, proposal: Proposal) -> str:
         self._overlay = (proposal, 0)

@@ -57,11 +57,27 @@ class ScriptedGate:
         return self.answers.pop(0) if self.answers else "cancel"
 
 
-def is_preapproved_always(session: Session, name: str, args: dict) -> bool:
-    return action_key(name, args) in session.allowed_commands
+def _persistent_scope(store: object | None) -> bool:
+    if store is None or not hasattr(store, "get_config"):
+        return False
+    return store.get_config().always_scope == "persistent"
 
 
-def remember_always(session: Session, name: str, args: dict) -> None:
+def is_preapproved_always(
+    session: Session, name: str, args: dict, store: object | None = None
+) -> bool:
     key = action_key(name, args)
+    if _persistent_scope(store):
+        return key in store.always_allowed()  # type: ignore[attr-defined]
+    return key in session.allowed_commands
+
+
+def remember_always(
+    session: Session, name: str, args: dict, store: object | None = None
+) -> None:
+    key = action_key(name, args)
+    if _persistent_scope(store):
+        store.remember_always_allowed(key)  # type: ignore[attr-defined]
+        return
     if key not in session.allowed_commands:
         session.allowed_commands.append(key)

@@ -352,7 +352,7 @@ def run_tool(
     emit(view, f"  [RUN] {format_action(name, args)}", "run")
 
     if needs_approval(session.mode, manifest) and not is_preapproved_always(
-        session, name, args
+        session, name, args, store
     ):
         decision = gate.confirm(proposal)
         session.log("approval", tool=name, approved=decision != "cancel", decision=decision, by="human")
@@ -376,7 +376,7 @@ def run_tool(
                 )
             return accion
         if decision == "always":
-            remember_always(session, name, args)
+            remember_always(session, name, args, store)
 
     try:
         output = execute(name, args, session.cwd)

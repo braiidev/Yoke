@@ -305,6 +305,10 @@ def status_style(text: str) -> str:
         return "error"
     if stripped.startswith("[CANCEL]"):
         return "cancel"
+    if stripped.startswith("[WARN]"):
+        return "warn"
+    if stripped.startswith("[INFO]"):
+        return "info"
     if _DEGRADADO_RE.match(stripped):
         return "degraded"
     return ""

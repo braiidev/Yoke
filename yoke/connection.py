@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .db import DEFAULT_BASE_URL, Config, Provider, Store
 from .operators import ModelError, OpenAIClient, fetch_models
@@ -24,6 +24,7 @@ class Connection:
     provider: str | None = None
     timeout: float = 60.0
     source: str = "default"  # "env" | "db" | "default"
+    config: Config | None = None  # instantánea para no pisar ajustes de /config
 
     def client(self) -> OpenAIClient | None:
         if not self.api_key or not self.model:
@@ -37,7 +38,9 @@ class Connection:
         )
 
     def to_config(self) -> Config:
-        return Config(
+        base = self.config or Config()
+        return replace(
+            base,
             base_url=self.base_url,
             # Con provider activo la key se guarda solo en providers.
             api_key="" if self.provider else self.api_key,
@@ -72,7 +75,9 @@ def connection_from_env(store: Store, session: Session) -> Connection:
         model=config.model or session.model or "",
         reasoning_effort=config.reasoning_effort,
         provider=config.provider,
+        timeout=config.request_timeout,
         source="env" if from_env else "db",
+        config=config,
     )
     if os.environ.get("YOKE_BASE_URL"):
         conn.base_url = os.environ["YOKE_BASE_URL"]
@@ -83,10 +88,11 @@ def connection_from_env(store: Store, session: Session) -> Connection:
     effort = (os.environ.get("YOKE_REASONING_EFFORT") or "").strip()
     if effort:
         conn.reasoning_effort = effort
-    try:
-        conn.timeout = float(os.environ.get("YOKE_TIMEOUT", "60"))
-    except ValueError:
-        conn.timeout = 60.0
+    if os.environ.get("YOKE_TIMEOUT"):
+        try:
+            conn.timeout = float(os.environ["YOKE_TIMEOUT"])
+        except ValueError:
+            conn.timeout = config.request_timeout
     session.model = conn.model or None
     return conn
 
@@ -130,6 +136,7 @@ def activate_provider(
             warning = "Sin modelos disponibles: elegí uno con /model."
     connection.model = model
     session.model = model or None
+    connection.config = store.get_config()
     store.save_config(connection.to_config())
     return warning
 
@@ -140,6 +147,7 @@ def set_model(
     """Setea el modelo en caliente y recuerda last_model del provider activo."""
     connection.model = model
     session.model = model or None
+    connection.config = store.get_config()
     store.save_config(connection.to_config())
     if connection.provider:
         provider = store.get_provider(connection.provider)
@@ -153,6 +161,7 @@ def set_effort(
 ) -> None:
     """Setea reasoning_effort en caliente y persiste en config y provider activo."""
     connection.reasoning_effort = effort
+    connection.config = store.get_config()
     store.save_config(connection.to_config())
     if connection.provider:
         provider = store.get_provider(connection.provider)

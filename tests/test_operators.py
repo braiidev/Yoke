@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tempfile
 import urllib.error
 import unittest
@@ -157,6 +158,33 @@ class OpenAIClientTest(unittest.TestCase):
                     fetch_models("https://api.example/v1", "bad")
         finally:
             error.close()
+
+
+    def test_connection_timeout_precedence_and_config_preservation(self) -> None:
+        from yoke.connection import connection_from_env
+        from yoke.session import Session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "yoke.db")
+            config = store.get_config()
+            config.request_timeout = 17.0
+            config.theme = "dusk"
+            config.show_commands_in_z1 = True
+            store.save_config(config)
+            session = Session.new(tmp)
+            self._assert_timeout_precedence(store, session)
+
+    def _assert_timeout_precedence(self, store, session) -> None:
+        from yoke.connection import connection_from_env
+
+        with mock.patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("YOKE_TIMEOUT", None)
+            conn = connection_from_env(store, session)
+        self.assertEqual(conn.timeout, 17.0)
+        self.assertEqual(conn.to_config().theme, "dusk")
+        self.assertIs(conn.to_config().show_commands_in_z1, True)
+        with mock.patch.dict("os.environ", {"YOKE_TIMEOUT": "9"}):
+            self.assertEqual(connection_from_env(store, session).timeout, 9.0)
 
 
 if __name__ == "__main__":

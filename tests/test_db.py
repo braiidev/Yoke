@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from yoke.db import Config, Provider, Store
+from yoke.db import CONFIG_EXTRA_DEFAULTS, Config, Provider, Store
 from yoke.models import Risk, ToolManifest
 
 
@@ -251,6 +251,76 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(
                 default_db_path(), Path(self.temp.name) / "yoke" / "yoke.db"
             )
+
+
+    def test_config_extra_defaults_and_roundtrip(self) -> None:
+        config = self.store.get_config()
+        for name, (_ddl, default) in CONFIG_EXTRA_DEFAULTS.items():
+            self.assertEqual(getattr(config, name), default, name)
+        config.theme = "dusk"
+        config.prompt_history_limit = 12
+        config.show_commands_in_z1 = True
+        config.request_timeout = 12.5
+        config.always_scope = "persistent"
+        config.suggestions_limit = 7
+        self.store.save_config(config)
+        loaded = self.store.get_config()
+        self.assertEqual(loaded.theme, "dusk")
+        self.assertEqual(loaded.prompt_history_limit, 12)
+        self.assertIs(loaded.show_commands_in_z1, True)
+        self.assertEqual(loaded.request_timeout, 12.5)
+        self.assertEqual(loaded.always_scope, "persistent")
+        self.assertEqual(loaded.suggestions_limit, 7)
+
+    def test_config_extra_columns_migrate_old_schema(self) -> None:
+        path = Path(self.temp.name) / "old.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                base_url TEXT NOT NULL,
+                api_key TEXT NOT NULL,
+                model TEXT NOT NULL,
+                reasoning_effort TEXT
+            );
+            INSERT INTO config VALUES (1, 'https://x.test', 'k', 'm', NULL);
+            """
+        )
+        conn.commit()
+        conn.close()
+        store = Store(path)
+        config = store.get_config()
+        self.assertEqual(config.provider, None)
+        self.assertEqual(config.theme, "classic")
+        self.assertEqual(config.prompt_history_limit, 500)
+        self.assertIs(config.show_commands_in_z1, False)
+
+    def test_prompt_history_respects_config_limit_and_filter(self) -> None:
+        config = self.store.get_config()
+        config.prompt_history_limit = 2
+        self.store.save_config(config)
+        for text in ("uno", "dos", "tres"):
+            self.store.append_prompt_history(text)
+        self.assertEqual(self.store.load_prompt_history(), ["dos", "tres"])
+        config.prompt_history_limit = 0
+        self.store.save_config(config)
+        self.store.append_prompt_history("cuatro")
+        self.assertEqual(self.store.load_prompt_history(), [])
+        config.prompt_history_limit = 10
+        config.history_filter_secrets = False
+        self.store.save_config(config)
+        self.store.append_prompt_history("token=abc123")
+        self.assertEqual(self.store.load_prompt_history()[-1], "token=abc123")
+
+    def test_always_allowed_persists_across_stores(self) -> None:
+        key = "bash\0{\"command\": \"ls\"}"
+        self.store.remember_always_allowed(key)
+        self.store.remember_always_allowed(key)
+        reopened = Store(self.path)
+        self.assertEqual(reopened.always_allowed(), [key])
+        reopened.clear_always_allowed()
+        self.assertEqual(self.store.always_allowed(), [])
 
 
 if __name__ == "__main__":

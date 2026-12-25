@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +27,23 @@ _SECRET_RE = re.compile(
 def looks_like_secret(text: str) -> bool:
     """True si la línea del prompt parece contener una credencial."""
     return bool(_SECRET_RE.search(text))
+
+
+# Ajustes conductuales de /config: (DDL de migración, default Python).
+CONFIG_EXTRA_DEFAULTS: dict[str, tuple[str, object]] = {
+    "theme": ("TEXT NOT NULL DEFAULT 'classic'", "classic"),
+    "prompt_history_limit": ("INTEGER NOT NULL DEFAULT 500", 500),
+    "restore_last_session": ("INTEGER NOT NULL DEFAULT 1", True),
+    "default_cwd": ("TEXT NOT NULL DEFAULT ''", ""),
+    "default_mode": ("TEXT NOT NULL DEFAULT 'manual'", "manual"),
+    "always_scope": ("TEXT NOT NULL DEFAULT 'session'", "session"),
+    "history_filter_secrets": ("INTEGER NOT NULL DEFAULT 1", True),
+    "request_timeout": ("REAL NOT NULL DEFAULT 60", 60.0),
+    "models_cache_ttl": ("INTEGER NOT NULL DEFAULT 0", 0),
+    "transcript_max_lines": ("INTEGER NOT NULL DEFAULT 0", 0),
+    "suggestions_limit": ("INTEGER NOT NULL DEFAULT 5", 5),
+    "show_commands_in_z1": ("INTEGER NOT NULL DEFAULT 0", False),
+}
 
 # Contenido de arranque del catálogo: editable en sqlite, no código fijo.
 BOOTSTRAP_TOOLS: tuple[dict, ...] = (
@@ -161,6 +179,18 @@ class Config:
     model: str = ""
     reasoning_effort: str | None = None
     provider: str | None = None
+    theme: str = "classic"
+    prompt_history_limit: int = 500
+    restore_last_session: bool = True
+    default_cwd: str = ""
+    default_mode: str = "manual"
+    always_scope: str = "session"
+    history_filter_secrets: bool = True
+    request_timeout: float = 60.0
+    models_cache_ttl: int = 0
+    transcript_max_lines: int = 0
+    suggestions_limit: int = 5
+    show_commands_in_z1: bool = False
 
 
 @dataclass
@@ -252,6 +282,10 @@ class Store:
                     text TEXT NOT NULL,
                     created_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS always_allowed (
+                    key TEXT PRIMARY KEY,
+                    created_at REAL NOT NULL
+                );
                 """
             )
             config_cols = {
@@ -259,6 +293,9 @@ class Store:
             }
             if "provider" not in config_cols:
                 conn.execute("ALTER TABLE config ADD COLUMN provider TEXT")
+            for name, (ddl, _default) in CONFIG_EXTRA_DEFAULTS.items():
+                if name not in config_cols:
+                    conn.execute(f"ALTER TABLE config ADD COLUMN {name} {ddl}")
             cols = {row[1] for row in conn.execute("PRAGMA table_info(tools)")}
             if "tags" not in cols:
                 conn.execute("DROP TABLE IF EXISTS tools")
@@ -301,42 +338,47 @@ class Store:
                 ],
             )
 
+    _CONFIG_FIELDS = (
+        "base_url",
+        "api_key",
+        "model",
+        "reasoning_effort",
+        "provider",
+        *CONFIG_EXTRA_DEFAULTS.keys(),
+    )
+
     def get_config(self) -> Config:
         with self._connection() as conn:
             row = conn.execute(
-                "SELECT base_url, api_key, model, reasoning_effort, provider "
-                "FROM config WHERE id = 1"
+                f"SELECT {', '.join(self._CONFIG_FIELDS)} FROM config WHERE id = 1"
             ).fetchone()
         if row is None:
             return Config()
-        return Config(
-            base_url=row[0],
-            api_key=row[1],
-            model=row[2],
-            reasoning_effort=row[3] or None,
-            provider=row[4] or None,
-        )
+        values = {name: row[name] for name in self._CONFIG_FIELDS}
+        values["reasoning_effort"] = values["reasoning_effort"] or None
+        values["provider"] = values["provider"] or None
+        for name, (_ddl, default) in CONFIG_EXTRA_DEFAULTS.items():
+            if values[name] is None:
+                values[name] = default
+            elif isinstance(default, bool):
+                values[name] = bool(values[name])
+        return Config(**values)
 
     def save_config(self, config: Config) -> None:
         # Con provider activo la key se guarda solo en providers.
         api_key = "" if config.provider else config.api_key
+        fields = self._CONFIG_FIELDS
+        values = {
+            name: (api_key if name == "api_key" else getattr(config, name))
+            for name in fields
+        }
+        updates = ", ".join(f"{name}=excluded.{name}" for name in fields)
         with self._connection() as conn:
             conn.execute(
-                "INSERT INTO config "
-                "(id, base_url, api_key, model, reasoning_effort, provider) "
-                "VALUES (1, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET "
-                "base_url=excluded.base_url, api_key=excluded.api_key, "
-                "model=excluded.model, "
-                "reasoning_effort=excluded.reasoning_effort, "
-                "provider=excluded.provider",
-                (
-                    config.base_url,
-                    api_key,
-                    config.model,
-                    config.reasoning_effort,
-                    config.provider,
-                ),
+                f"INSERT INTO config (id, {', '.join(fields)}) "
+                f"VALUES (1, {', '.join('?' for _ in fields)}) "
+                f"ON CONFLICT(id) DO UPDATE SET {updates}",
+                tuple(values[name] for name in fields),
             )
 
     def providers(self) -> list[Provider]:
@@ -507,20 +549,43 @@ class Store:
 
     # --- historial de prompt (persistente, solo UI) ---
 
-    def load_prompt_history(self, limit: int = 500) -> list[str]:
+    def load_prompt_history(
+        self, limit: int | None = None, *, filter_secrets: bool | None = None
+    ) -> list[str]:
+        config = self.get_config()
+        effective_limit = config.prompt_history_limit if limit is None else limit
+        hide_secrets = (
+            config.history_filter_secrets if filter_secrets is None else filter_secrets
+        )
+        if effective_limit <= 0:
+            return []
         with self._connection() as conn:
             rows = conn.execute(
                 "SELECT text FROM ("
                 "  SELECT id, text FROM prompt_history ORDER BY id DESC LIMIT ?"
                 ") ORDER BY id ASC",
-                (limit,),
+                (effective_limit,),
             ).fetchall()
         # Defensa en profundidad: no cargar secretos de historiales anteriores.
-        return [row["text"] for row in rows if not looks_like_secret(row["text"])]
+        return [
+            row["text"] for row in rows
+            if not hide_secrets or not looks_like_secret(row["text"])
+        ]
 
-    def append_prompt_history(self, text: str, *, limit: int = 500) -> None:
+    def append_prompt_history(
+        self,
+        text: str,
+        *,
+        limit: int | None = None,
+        filter_secrets: bool | None = None,
+    ) -> None:
+        config = self.get_config()
+        effective_limit = config.prompt_history_limit if limit is None else limit
+        hide_secrets = (
+            config.history_filter_secrets if filter_secrets is None else filter_secrets
+        )
         value = text.strip()
-        if not value or looks_like_secret(value):
+        if effective_limit <= 0 or not value or (hide_secrets and looks_like_secret(value)):
             return
         with self._connection() as conn:
             last = conn.execute(
@@ -536,13 +601,32 @@ class Store:
                 "DELETE FROM prompt_history WHERE id NOT IN ("
                 "  SELECT id FROM prompt_history ORDER BY id DESC LIMIT ?"
                 ")",
-                (limit,),
+                (effective_limit,),
             )
 
     def clear_prompt_history(self) -> None:
         """Borra todo el historial de prompt persistido (acción del usuario)."""
         with self._connection() as conn:
             conn.execute("DELETE FROM prompt_history")
+
+    # --- aprobaciones `[ always ]` persistentes (always_scope=persistent) ---
+
+    def always_allowed(self) -> list[str]:
+        with self._connection() as conn:
+            return [
+                row["key"] for row in conn.execute("SELECT key FROM always_allowed")
+            ]
+
+    def remember_always_allowed(self, key: str) -> None:
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO always_allowed (key, created_at) VALUES (?, ?)",
+                (key, time.time()),
+            )
+
+    def clear_always_allowed(self) -> None:
+        with self._connection() as conn:
+            conn.execute("DELETE FROM always_allowed")
 
     def executions(self, limit: int = 100) -> list[dict]:
         with self._connection() as conn:

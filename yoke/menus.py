@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -13,9 +14,10 @@ from .connection import (
     set_effort,
     set_model,
 )
-from .db import BOOTSTRAP_TOOL_NAMES, Provider, Store
+from .db import BOOTSTRAP_TOOL_NAMES, CONFIG_EXTRA_DEFAULTS, Config, Provider, Store
 from .gate import TerminalGate
 from .models import Risk, ToolManifest
+from .palettes import PALETTE_NAMES
 from .operators import ModelError, fetch_models
 from .registry import Registry
 from .session import Session, default_session_dir
@@ -34,7 +36,7 @@ Comandos (sin argumentos; cada uno abre su submenú):
   /session    estado y navegación de sesiones
   /history    turnos de la sesión actual
   /new        crear sesión nueva
-  /config     ajustes de Yoke (sin credenciales; por definir)
+  /config     ajustes conductuales y paletas (sin credenciales)
   /effort     esfuerzo de razonamiento (none = apagado)
   /memory     idea, sin datos todavía
   /quit /exit salir guardando la sesión
@@ -83,6 +85,7 @@ class ShellState:
     gate: TerminalGate
     io: MenuIO = field(default_factory=MenuIO)
     models_fn: object = fetch_models  # inyectable en tests; por defecto GET /models
+    models_cache: tuple[float, list[str]] | None = None
 
 
 def _line(state: ShellState, text: str = "") -> None:
@@ -539,6 +542,7 @@ def _edit_provider(state: ShellState, providers: list[Provider]) -> None:
     state.store.save_provider(provider)
     if state.connection.provider == provider.name:
         state.connection.sync_from_provider(provider)
+        state.connection.config = state.store.get_config()
         state.store.save_config(state.connection.to_config())
     _line(state, f"  [OK] provider actualizado: {provider.name}")
 
@@ -558,11 +562,16 @@ def _delete_provider(state: ShellState, providers: list[Provider]) -> None:
 
 def menu_model(state: ShellState) -> None:
     conn = state.connection
-    # Cache por visita al submenú: una sola consulta a /models aunque el panel
-    # se repinte al navegar; se renueva al volver a entrar en /model.
+    # Cache por visita al submenú (o por TTL si models_cache_ttl > 0): una sola
+    # consulta a /models aunque el panel se repinte al navegar.
     models: list[str] | None = None
     models_error: str | None = None
     while True:
+        ttl = max(0, int(state.store.get_config().models_cache_ttl))
+        if ttl > 0 and models is None and state.models_cache is not None:
+            cached_at, cached_models = state.models_cache
+            if time.time() - cached_at < ttl:
+                models = list(cached_models)
         lines = [
             f"  provider: {conn.provider or '(config directa)'}  {conn.base_url}",
             f"  current: * {conn.model or '(sin modelo)'}",
@@ -570,6 +579,8 @@ def menu_model(state: ShellState) -> None:
         if models is None:
             try:
                 models = list(state.models_fn(conn.base_url, conn.api_key, conn.timeout))
+                if ttl > 0:
+                    state.models_cache = (time.time(), list(models))
             except ModelError as exc:
                 models_error = str(exc)
                 models = []
@@ -729,17 +740,138 @@ def menu_new(state: ShellState) -> None:
     _line(state, f"  [OK] sesión nueva: {fresh.id}  cwd: {fresh.cwd}")
 
 
+# Ajustes conductuales de /config: (clave, cuando aplica).
+CONFIG_SETTINGS: tuple[tuple[str, str], ...] = (
+    ("theme", "en caliente"),
+    ("show_commands_in_z1", "en caliente"),
+    ("prompt_history_limit", "en caliente"),
+    ("restore_last_session", "próximo arranque"),
+    ("default_cwd", "próximo arranque"),
+    ("default_mode", "sesión nueva"),
+    ("always_scope", "en caliente"),
+    ("history_filter_secrets", "en caliente"),
+    ("request_timeout", "en caliente"),
+    ("models_cache_ttl", "en caliente"),
+    ("transcript_max_lines", "en caliente"),
+    ("suggestions_limit", "en caliente"),
+)
+def _config_display(name: str, value: object) -> str:
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if name == "default_cwd":
+        return str(value or "(cwd actual)")
+    if name == "prompt_history_limit" and value == 0:
+        return "0 (desactivado)"
+    if name == "transcript_max_lines" and value == 0:
+        return "0 (sin límite)"
+    if name == "models_cache_ttl" and value == 0:
+        return "0 (por visita)"
+    return str(value)
+
+
+def _parse_config_value(name: str, raw: str) -> tuple[object | None, str | None]:
+    value = raw.strip()
+    if name == "theme":
+        if value not in PALETTE_NAMES:
+            return None, f"Tema inválido; elegí uno de: {', '.join(PALETTE_NAMES)}."
+        return value, None
+    if name == "default_mode":
+        if value not in ("manual", "automatic"):
+            return None, "Modo inválido: manual o automatic."
+        return value, None
+    if name == "always_scope":
+        if value not in ("session", "persistent"):
+            return None, "Alcance inválido: session o persistent."
+        return value, None
+    if name == "default_cwd":
+        if not value:
+            return "", None
+        path = Path(value).expanduser()
+        if not path.is_dir():
+            return None, "default_cwd debe ser un directorio existente."
+        return str(path.resolve()), None
+    if name in ("show_commands_in_z1", "restore_last_session", "history_filter_secrets"):
+        if value.lower() in ("on", "true", "si", "sí", "1", "yes"):
+            return True, None
+        if value.lower() in ("off", "false", "no", "0"):
+            return False, None
+        return None, "Valor inválido: on u off."
+    numeric = {
+        "prompt_history_limit": (int, 0, 5000),
+        "models_cache_ttl": (int, 0, 3600),
+        "transcript_max_lines": (int, 0, 10000),
+        "suggestions_limit": (int, 3, 8),
+        "request_timeout": (float, 1, 600),
+    }[name]
+    kind, minimum, maximum = numeric
+    try:
+        parsed = kind(value)
+    except ValueError:
+        return None, f"Se esperaba un número {'decimal' if kind is float else 'entero'}."
+    if not minimum <= parsed <= maximum:
+        return None, f"Fuera de rango: {minimum}–{maximum}."
+    return parsed, None
+
+
+def _apply_config(state: ShellState, config: Config) -> None:
+    """Aplica en caliente los ajustes que no requieren reiniciar."""
+    state.connection.config = config
+    state.connection.timeout = config.request_timeout
+    setter = getattr(state.io, "set_config", None)
+    if callable(setter):
+        setter(config)
+
+
 def menu_config(state: ShellState) -> None:
     # Puro Yoke: sin credenciales ni conexión (eso vive en /provider, /model, /effort).
-    _menu(
-        state,
-        "/config",
-        [],
-        [
-            "  Ajustes generales de Yoke (sonidos, themes, carpeta default, modo, etc.).",
-            "  Sin definir todavía; la conexión se gestiona en /provider, /model y /effort.",
-        ],
-    )
+    selected: str | None = None
+    while True:
+        config = state.store.get_config()
+        lines = [
+            "  Ajustes conductuales y paletas (sin credenciales; conexión en /provider, /model, /effort).",
+            "  En caliente: theme, show_commands_in_z1, historial, always_scope, timeout, caché y límites TUI.",
+            "  Próximo arranque: restore_last_session, default_cwd · sesión nueva: default_mode.",
+            "",
+        ]
+        for index, (name, when) in enumerate(CONFIG_SETTINGS, 1):
+            mark = "*" if name == selected else " "
+            lines.append(
+                f"  {mark} [{index}] {name}: {_config_display(name, getattr(config, name))} ({when})"
+            )
+        choice = _menu(state, "/config", [("editar", "editar")], lines)
+        if choice is None:
+            return
+        if choice != "editar":
+            continue
+        names = [name for name, _ in CONFIG_SETTINGS]
+        target = _pick(state, "  nombre o número a editar (vacío para volver): ", names)
+        if not target:
+            continue
+        selected = target
+        current = getattr(config, target)
+        raw = _ask(
+            state,
+            f"  {target} [{_config_display(target, current)}] "
+            "(Enter mantiene, '-' restaura default): ",
+        )
+        if raw == "":
+            continue
+        default = CONFIG_EXTRA_DEFAULTS[target][1]
+        value, error = (
+            (default, None) if raw == "-" else _parse_config_value(target, raw)
+        )
+        if error:
+            _line(state, f"  [WARN] {error}")
+            continue
+        setattr(config, target, value)
+        try:
+            state.store.save_config(config)
+        except sqlite3.Error as exc:
+            _line(state, f"  [WARN] No se pudo guardar config: {exc}")
+            continue
+        _apply_config(state, config)
+        when = dict(CONFIG_SETTINGS)[target]
+        _line(state, f"  [OK] {target}: {_config_display(target, value)} ({when})")
 
 
 def menu_effort(state: ShellState) -> None:
