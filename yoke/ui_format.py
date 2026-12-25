@@ -323,6 +323,14 @@ STATUS_ICONS: dict[str, str] = {
 }
 ECHO_ICON = "❯"
 RESPONSE_ICON = "↳"
+DIVIDER_CHAR = "─"
+
+
+def is_pedido_echo(text: str, style: str) -> bool:
+    """True si una fila de Z1 es el eco de un pedido del usuario."""
+    return style in ("", "text") and (
+        text.startswith(f"{ECHO_ICON} ") or text.startswith("> ")
+    )
 
 
 def status_icon(token: str) -> str:

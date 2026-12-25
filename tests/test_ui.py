@@ -145,7 +145,7 @@ class UIhelpersTest(unittest.TestCase):
         self.assertEqual(apply_completion("/to")[0], "/tools")
         self.assertEqual(apply_completion("/")[0], "/")
         self.assertEqual(apply_completion("/", 1)[0], "/cd")
-        self.assertEqual(apply_completion("/", 2)[0], "/config")
+        self.assertEqual(apply_completion("/", 2)[0], "/clear")
         self.assertEqual(apply_completion("/noexiste"), ("/noexiste", []))
         self.assertEqual(apply_completion("/tools foo"), ("/tools foo", []))
         self.assertIn("/history", completions("/h"))
@@ -372,14 +372,14 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(view.ask("  > "), "agregar")
 
     def test_suggestions_popup_limits_five_scrolls_and_submits_on_enter(self):
-        screen = _FakeWindow(keys=["/"] + [curses.KEY_DOWN] * 6 + ["\n"])
+        screen = _FakeWindow(keys=["/"] + [curses.KEY_DOWN] * 7 + ["\n"])
         view = _view(screen)
         self.assertEqual(view.read_line("> "), "/history")
         commands = sorted("/" + name for name in (*MENUS, "quit", "exit"))
-        view._suggest_cursor = 6
+        view._suggest_cursor = 7
         view.render(_LineEdit("/"), commands, False)
         drawn = _drawn(screen)
-        self.assertIn("comandos 3-7/15", drawn)
+        self.assertIn("comandos 4-8/16", drawn)
         self.assertIn("▸ /history", drawn)
         visible = [cmd for cmd in commands if f" {cmd}" in drawn]
         self.assertEqual(len(visible), 5)
@@ -399,7 +399,7 @@ class ViewsTest(unittest.TestCase):
     def test_curses_tab_cycles_commands_from_slash(self):
         screen = _FakeWindow(keys=["/", "\t", "\t", "\n"])
         view = _view(screen)
-        self.assertEqual(view.read_line("> "), "/config")
+        self.assertEqual(view.read_line("> "), "/clear")
         screen.keys = ["/", "\t", "\n"]
         self.assertEqual(view.read_line("> "), "/cd")
 
@@ -1254,6 +1254,53 @@ class ViewsTest(unittest.TestCase):
             )
         finally:
             temp.cleanup()
+
+    def test_transcript_draws_faint_divider_between_petitions(self):
+        screen = _FakeWindow(cols=80)
+        view = _view(screen)
+        view.live("Yoke está listo, ¿que hacemos hoy?")
+        view.live("> Ponte modo ingeniería", "")
+        view.live("respuesta del modelo", "response")
+        view.live("> Otra consulta", "")
+        rows = view._transcript_rows(80)
+        dividers = [
+            (i, text, style)
+            for i, (text, style) in enumerate(rows)
+            if set(text) == {"─"}
+        ]
+        self.assertEqual(dividers, [(3, "─" * 78, "response")])
+        self.assertEqual(rows[1], ("❯ Ponte modo ingeniería", ""))
+        self.assertEqual(rows[2], ("↳ respuesta del modelo", "response"))
+        self.assertEqual(rows[4], ("❯ Otra consulta", ""))
+        self.assertEqual(len(view.transcript), 4)  # sin mutar el transcript
+        view.render()
+        self.assertIn("─" * 78, _drawn(screen))
+        view._unicode = False
+        self.assertIn(("-" * 78, "response"), view._transcript_rows(80))
+
+    def test_clear_panel_empties_only_z2(self):
+        screen = _FakeWindow(cols=80)
+        view = _view(screen)
+        view.live("> Ponte modo ingeniería", "")
+        view.live("respuesta del modelo", "response")
+        view.out("  -- /session --")
+        view.out("  path        : /tmp")
+        view.out("  [ volver ]")
+        view.history.append("/clear")
+        before = list(view.transcript)
+        before_history = list(view.history)
+
+        view.clear_panel()
+
+        self.assertEqual(view.panel, [])
+        self.assertEqual(view.transcript, before)
+        self.assertEqual(view.history, before_history)
+        self.assertEqual(view._layout()[3], 0)  # Z2 sin filas
+        drawn = _drawn(screen)
+        self.assertNotIn("-- /session --", drawn)
+        self.assertIn("Ponte modo ingeniería", drawn)
+        self.assertIn("❯ ", drawn)
+        self.assertIn("vista limpia · no elimina historial, solo la vista", drawn)
 
 
 if __name__ == "__main__":

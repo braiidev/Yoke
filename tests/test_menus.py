@@ -818,6 +818,18 @@ class MenusTest(unittest.TestCase):
             "La ruta debe ser un directorio existente.",
         )
 
+    def test_clear_calls_clear_panel_without_touching_history(self) -> None:
+        from yoke.menus import HELP
+
+        self.assertIn("/clear", HELP)
+        self.assertIn("no elimina historial, solo la vista", HELP)
+        with mock.patch.object(self.io, "clear_panel") as cleared:
+            self.assertEqual(dispatch(self.state, "clear"), "ok")
+            cleared.assert_called_once_with()
+        self.assertEqual(self.io.text(), "")
+        self.assertEqual(dispatch(self.state, "clear", "foo"), "ok")
+        self.assertIn("Los comandos usan submenú; sin argumentos.", self.io.text())
+
     def test_history_pair_gesture_from_z2_directly(self) -> None:
         self.session.turnos = [Turno(peticion="uno", resultado="Uno"), Turno(peticion="dos", resultado="Dos")]
         self.io.answers = ["__pair__:2", "volver", "volver"]

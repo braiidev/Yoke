@@ -45,6 +45,7 @@ from .ui_format import (
     action_for_title,
     apply_completion,
     cartel_decision,
+    DIVIDER_CHAR,
     ECHO_ICON,
     RESPONSE_ICON,
     compact_hint,
@@ -53,6 +54,7 @@ from .ui_format import (
     has_back,
     is_cd_argument,
     is_menu_prompt,
+    is_pedido_echo,
     is_pick_prompt,
     is_ruta_prompt,
     list_options,
@@ -385,11 +387,20 @@ class CursesView(MenuIO):
 
     def _transcript_rows(self, cols: int) -> list[tuple[str, str]]:
         width = max(1, cols - 2)
+        divider = (DIVIDER_CHAR if self._unicode else "-") * width
         rows: list[tuple[str, str]] = []
+        seen_pedido = False
         for text, style in self.transcript:
             if not text:
                 rows.append(("", style))
                 continue
+            pedido = is_pedido_echo(text, style)
+            if pedido:
+                # Regla tenue antes de cada pedido nueva (salvo la primera):
+                # agrupa la pareja anterior sin mutar `transcript`.
+                if seen_pedido:
+                    rows.append((divider, "response"))
+                seen_pedido = True
             wrapped = textwrap.wrap(
                 text, width=width, replace_whitespace=False, drop_whitespace=False
             ) or [""]
@@ -1265,6 +1276,27 @@ class CursesView(MenuIO):
             # Sin eco en Z1, igual repintamos para cerrar la ventanita de `/`.
             self.render()
         return line
+
+    def clear_panel(self) -> None:
+        """`/clear`: vacía solo Z2; Z1 y el historial quedan intactos."""
+        self.panel = []
+        self._panel_hidden = False
+        self._prev_title = ""
+        self._selected_marker = None
+        self._detail_marker = None
+        self._panel_marker = None
+        self._close_after = None
+        self._last_ok = None
+        self._help_open = False
+        self._delete_cartel = None
+        self._list_cursor = 0
+        self._bar_cursor = 0
+        self._in_bar = False
+        self._panel_scroll = 0
+        self._suggest_dismissed = False
+        self._should_follow = False
+        self._context_hint = "vista limpia · no elimina historial, solo la vista"
+        self.render()
 
     def out(self, text: str = "") -> None:
         self._panel_hidden = False

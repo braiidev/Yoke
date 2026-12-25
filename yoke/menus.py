@@ -37,6 +37,7 @@ Comandos:
   /model      modelo del proveedor activo
   /session    sesiones y nombre
   /cd         cambiar el path de la sesión
+  /clear      limpiar la vista (no elimina historial, solo la vista)
   /history    turnos de la sesión actual
   /new        sesión nueva
   /config     ajustes y paletas
@@ -58,6 +59,9 @@ class MenuIO:
 
     def live(self, text: str = "", style: str = "") -> None:
         self.out(text)
+
+    def clear_panel(self) -> None:
+        """Sin Z2 en modo plano: no hay vista que limpiar sin borrar Z1."""
 
     def ask(self, prompt: str = "  > ") -> str:
         return input(prompt).strip()
@@ -857,6 +861,11 @@ def menu_cd(state: ShellState, rest: str = "") -> None:
             return
 
 
+def menu_clear(state: ShellState) -> None:
+    """Limpia solo la vista Z2: no elimina historial ni turnos."""
+    state.io.clear_panel()
+
+
 def menu_new(state: ShellState) -> None:
     if not _confirm(
         state,
@@ -1013,6 +1022,7 @@ MENUS = {
     "model": menu_model,
     "session": menu_session,
     "cd": menu_cd,
+    "clear": menu_clear,
     "history": menu_history,
     "new": menu_new,
     "config": menu_config,
