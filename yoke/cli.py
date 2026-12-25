@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 from pathlib import Path
 
 from . import __version__
@@ -253,9 +254,10 @@ def main(argv: list[str] | None = None) -> int:
             gate.view = tui_view
             try:
                 tui_view.history = store.load_prompt_history()
-                tui_view._persist_prompt_history = store.append_prompt_history
-            except Exception:
+            except (OSError, sqlite3.Error) as exc:
                 tui_view.history = []
+                tui_view.live(f"[WARN] No se pudo cargar historial: {exc}", "degraded")
+            tui_view._persist_prompt_history = store.append_prompt_history
             _banner(session, registry, state.session_path, tui_view, connection)
             return _repl(state, live_client)
 

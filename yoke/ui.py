@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
 import sys
 import textwrap
 from dataclasses import dataclass
@@ -512,6 +513,7 @@ class CursesView(MenuIO):
         self.history: list[str] = []
         self._ask_history: list[str] = []
         self._persist_prompt_history = None  # callable(str) -> None, inyectado por cli
+        self._history_warned = False
         self._scroll = 0
         self._suggest_cursor = 0
         self._suggest_dismissed = False
@@ -1354,8 +1356,10 @@ class CursesView(MenuIO):
             if history is self.history and self._persist_prompt_history is not None:
                 try:
                     self._persist_prompt_history(line)
-                except Exception:
-                    pass
+                except (OSError, sqlite3.Error) as exc:
+                    if not self._history_warned:
+                        self._history_warned = True
+                        self.live(f"[WARN] No se pudo guardar historial: {exc}", "degraded")
         if echo_label is not None:
             self.live(echo_label + line, "")
         return line
