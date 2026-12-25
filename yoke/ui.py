@@ -385,6 +385,10 @@ class CursesView(MenuIO):
                     name = label.capitalize() if title == "/session" else label
                     actions.append((name, label, ""))
             return actions + [("volver", "volver", "")]
+        if title == "/history":
+            cmd = _opt_cmd({"limpiar historial"})
+            if cmd:
+                return [("limpiar historial", cmd, ""), ("volver", "volver", "")]
         if items:
             if title == "/session":
                 return [("Nueva", "__new__", ""), ("volver", "volver", "")]
@@ -395,10 +399,6 @@ class CursesView(MenuIO):
             if "seleccionar" in labels:
                 return [("seleccionar", "seleccionar", ""), ("volver", "volver", "")]
             return [("volver", "volver", "")]
-        if title == "/history":
-            cmd = _opt_cmd({"limpiar historial"})
-            if cmd:
-                return [("limpiar historial", cmd, ""), ("volver", "volver", "")]
         if title in BAR_ACTIONS_MENUS:
             # Sin filas que seleccionar: solo verbos que no requieren una entidad.
             for candidate in ("agregar", "crear", "ingresar"):

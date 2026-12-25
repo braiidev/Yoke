@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from .connection import (
@@ -662,21 +663,33 @@ def menu_history(state: ShellState) -> None:
     turnos = state.session.turnos
     if not turnos:
         lines.append("  Sin turnos en esta sesión.")
-    for index, turno in enumerate(turnos, 1):
-        lines.append(f"  [{index}] {turno.peticion[:120]}")
-        if turno.degradacion:
-            lines.append(f"      [DEGRADADO] {turno.degradacion}")
-        if not turno.acciones:
-            lines.append("      (sin acciones)")
-        for accion in turno.acciones:
-            detail = (accion.resultado or accion.error or "").splitlines()
-            summary = detail[0][:120] if detail else ""
-            lines.append(
-                f"      - {accion.tool} {accion.arguments} => {accion.estado}"
-                + (f" :: {summary}" if summary else "")
-            )
-        if turno.resultado:
-            lines.append(f"      respuesta: {turno.resultado[:160]}")
+    else:
+        stamps = {
+            event.turn: event.ts
+            for event in state.session.events
+            if event.type == "user_message"
+        }
+        lines.append(
+            f"  {len(turnos)} turnos · más reciente arriba ([1] = último turno)"
+        )
+        for order, turno in enumerate(reversed(turnos), 1):
+            number = len(turnos) - order + 1
+            ts = stamps.get(number)
+            when = f"{datetime.fromtimestamp(ts).strftime('%H:%M:%S')} " if ts else ""
+            lines.append(f"  [{order}] {when}{turno.peticion[:120]}")
+            if turno.degradacion:
+                lines.append(f"      [DEGRADADO] {turno.degradacion}")
+            if not turno.acciones:
+                lines.append("      (sin acciones)")
+            for accion in turno.acciones:
+                detail = (accion.resultado or accion.error or "").splitlines()
+                summary = detail[0][:120] if detail else ""
+                lines.append(
+                    f"      - {accion.tool} {accion.arguments} => {accion.estado}"
+                    + (f" :: {summary}" if summary else "")
+                )
+            if turno.resultado:
+                lines.append(f"      respuesta: {turno.resultado[:160]}")
     choice = _menu(
         state, "/history", [("limpiar historial", "limpiar historial")], lines
     )

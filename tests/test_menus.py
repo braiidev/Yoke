@@ -9,7 +9,7 @@ from yoke.connection import Connection, LiveClient, mask_key
 from yoke.db import DEFAULT_BASE_URL, Config, Provider, Store, default_db_path
 from yoke.gate import ScriptedGate
 from yoke.menus import ScriptedIO, ShellState, dispatch
-from yoke.models import Accion, Risk, Turno
+from yoke.models import Accion, Event, Risk, Turno
 from yoke.operators import ModelError
 from yoke.registry import Registry
 from yoke.session import Session, default_session_dir
@@ -239,6 +239,29 @@ class MenusTest(unittest.TestCase):
         self.assertIn("read {'path': 'a.txt'} => ok :: hola", text)
         self.assertIn("bash {'command': 'ls'} => rechazado", text)
         self.assertIn("respuesta: Dice hola.", text)
+
+    def test_history_orders_newest_first_and_shows_timestamp(self) -> None:
+        self.session.turnos = [
+            Turno(peticion="primero", resultado="A"),
+            Turno(peticion="segundo", resultado="B"),
+            Turno(peticion="tercero", resultado="C"),
+        ]
+        self.session.events = [
+            Event(type="user_message", turn=1, ts=1700000000.0, payload={}),
+            Event(type="user_message", turn=2, ts=1700000060.0, payload={}),
+            Event(type="user_message", turn=3, ts=1700000120.0, payload={}),
+        ]
+        self.io.answers = ["volver"]
+        dispatch(self.state, "history")
+        text = self.io.text()
+        self.assertIn("3 turnos · más reciente arriba ([1] = último turno)", text)
+        self.assertLess(text.index("[1] "), text.index("[2] "))
+        self.assertLess(text.index("[2] "), text.index("[3] "))
+        self.assertLess(text.index("[1] "), text.index("tercero"))
+        self.assertLess(text.index("tercero"), text.index("segundo"))
+        self.assertLess(text.index("segundo"), text.index("primero"))
+        self.assertIn("[1] ", text)
+        self.assertRegex(text, r"\[1\] \d{2}:\d{2}:\d{2} tercero")
 
     def test_history_shows_degradation_marker(self) -> None:
         self.session.turnos = [

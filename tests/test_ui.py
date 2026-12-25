@@ -643,6 +643,16 @@ class ViewsTest(unittest.TestCase):
         self.assertIn("[ volver ]", drawn)
         self.assertNotIn("[ 1 ] limpiar historial", drawn)
 
+        # Con turnos existentes (filas [n] en Z2) la acción sigue en la barra.
+        view.out("  -- /history --")
+        view.out("  2 turnos · más reciente arriba ([1] = último turno)")
+        view.out("  [1] ultimo")
+        view.out("  [2] primero")
+        view.out("    [ 1 ] limpiar historial")
+        view.out("  [ volver ]")
+        view.render(in_menu=True)
+        self.assertIn("[limpiar historial]", _drawn(screen))
+
     def test_narrow_terminal_uses_compact_z3_hint(self):
         screen = _FakeWindow(lines=24, cols=60)
         view = _view(screen)
