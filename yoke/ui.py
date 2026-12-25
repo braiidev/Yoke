@@ -19,6 +19,7 @@ from .db import Config
 from .menus import MenuIO
 from .models import Proposal
 from .palettes import PALETTE_NAMES, canonical_token, effective_palette
+from .paths import path_completions
 
 try:
     import curses
@@ -50,8 +51,10 @@ from .ui_format import (
     completions,
     focusable_indices,
     has_back,
+    is_cd_argument,
     is_menu_prompt,
     is_pick_prompt,
+    is_ruta_prompt,
     list_options,
     menu_options,
     overlay_decision,
@@ -195,7 +198,7 @@ class PlainView(MenuIO):
     def confirm(self, proposal: Proposal) -> str:
         print()
         print("  [!] riesgo alto - confirmar ejecución")
-        print(f"      cwd: {proposal.cwd}")
+        print(f"      path: {proposal.cwd}")
         print()
         print("      [ once ]  [ always ]  [ cancel ]")
         print()
@@ -289,6 +292,7 @@ class CursesView(MenuIO):
         self._panel_hidden = False
         self._should_follow = False
         self.status: dict[str, str] = {}
+        self._current_prompt = "> "
         self._overlay: tuple[Proposal, int] | None = None
 
     def _detect_unicode(self) -> bool:
@@ -579,13 +583,18 @@ class CursesView(MenuIO):
             return min(len(rows) + 2, max_h), "box", (rows, width)
         if self._overlay is not None:
             return min(7, max_h), "overlay", self._overlay[1]
-        if matches and edit and edit.buffer.startswith("/"):
+        if matches and edit:
             capacity = max(1, max_h - 3)
             size = min(self.suggestions_limit, capacity)
             start, end = suggestion_page(matches, self._suggest_cursor, size)
             visible = matches[start:end]
+            kind = (
+                "rutas"
+                if is_ruta_prompt(self._current_prompt) or is_cd_argument(edit.buffer)
+                else "comandos"
+            )
             rows = [
-                (self._hint(f" comandos {start + 1}-{end}/{len(matches)} · ↑↓ elegir · Enter enviar"), "info")
+                (self._hint(f" {kind} {start + 1}-{end}/{len(matches)} · ↑↓ elegir · Enter enviar"), "info")
             ]
             for offset, name in enumerate(visible):
                 mark = self._cursor() if start + offset == self._suggest_cursor else " "
@@ -625,7 +634,7 @@ class CursesView(MenuIO):
             f"{status.get('provider', '?')}: {status.get('model', '?')}"
         )
         right = (
-            f"cwd: {status.get('cwd', '?')} | turnos: {status.get('turnos', '0')}"
+            f"path: {status.get('path', '?')} | turnos: {status.get('turnos', '0')}"
         )
         self._put(0, 0, left, self._attr("info", bold=True))
         gap = 2
@@ -843,7 +852,7 @@ class CursesView(MenuIO):
             box_w,
             [
                 (f"[RUN] {format_action(proposal.tool, proposal.arguments)}", "run"),
-                (f"risk: {proposal.risk.value.upper()} | cwd: {proposal.cwd}", "cancel"),
+                (f"risk: {proposal.risk.value.upper()} | path: {proposal.cwd}", "cancel"),
                 ("", ""),
                 (highlighted, ""),
                 ("o/a/c o ←→ + enter | esc = cancel", "info"),
@@ -943,6 +952,20 @@ class CursesView(MenuIO):
         self._subaction = _label.lower()
         return self._submit(command, history)
 
+    def _suggestions(self, prompt: str, menu: bool, buffer: str) -> list[str]:
+        """Candidatos de Z3: rutas en campos `ruta:` y tras `/cd `, comandos si no."""
+        if menu or self._suggest_dismissed:
+            return []
+        role = prompt_role(prompt, menu)
+        base = self.status.get("path") or None
+        if (role == "field" and is_ruta_prompt(prompt)) or (
+            role == "prompt" and is_cd_argument(buffer)
+        ):
+            return path_completions(buffer, base)
+        if buffer.startswith("/"):
+            return completions(buffer)
+        return []
+
     def _prompt_loop(self, prompt: str, menu: bool, history: list[str]) -> str:
         edit = _LineEdit()
         self._current_prompt = prompt
@@ -972,11 +995,9 @@ class CursesView(MenuIO):
         self._role = prompt_role(prompt, menu)
         self._panel_hidden = self._role == "field"  # carga de texto: Z2 se achica
         while True:
-            matches = (
-                completions(edit.buffer)
-                if not menu and not self._suggest_dismissed and edit.buffer.startswith("/")
-                else []
-            )
+            # Con Tab activo se conserva la base para ciclar aunque el candidato
+            # ya no tenga coincidencias propias (p.ej. un directorio vacío).
+            matches = self._suggestions(prompt, menu, edit.completion_base or edit.buffer)
             if matches:
                 self._suggest_cursor = max(0, min(self._suggest_cursor, len(matches) - 1))
             actions = self._contextual_actions(title, options, items) if menu else []
@@ -1021,7 +1042,7 @@ class CursesView(MenuIO):
                 if key == "\t" or (curses is not None and key == curses.KEY_BTAB):
                     if not edit.completion_base:
                         edit.completion_base = edit.buffer
-                    base = completions(edit.completion_base) or matches
+                    base = self._suggestions(prompt, menu, edit.completion_base) or matches
                     self._completion_step = max(
                         0, self._completion_step + (-1 if key == curses.KEY_BTAB else 1)
                     )

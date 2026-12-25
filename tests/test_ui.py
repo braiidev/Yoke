@@ -12,6 +12,7 @@ from yoke.gate import ScriptedGate, TerminalGate
 from yoke.loop import run_turn
 from yoke.menus import MENUS, ShellState, dispatch
 from yoke.models import Proposal, Risk, ToolManifest, Turno
+from yoke.paths import path_completions
 from yoke.registry import Registry
 from yoke.session import Session
 from yoke.ui import (
@@ -143,8 +144,8 @@ class UIhelpersTest(unittest.TestCase):
     def test_tab_completion_only_completes_commands(self):
         self.assertEqual(apply_completion("/to")[0], "/tools")
         self.assertEqual(apply_completion("/")[0], "/")
-        self.assertEqual(apply_completion("/", 1)[0], "/config")
-        self.assertEqual(apply_completion("/", 2)[0], "/discover")
+        self.assertEqual(apply_completion("/", 1)[0], "/cd")
+        self.assertEqual(apply_completion("/", 2)[0], "/config")
         self.assertEqual(apply_completion("/noexiste"), ("/noexiste", []))
         self.assertEqual(apply_completion("/tools foo"), ("/tools foo", []))
         self.assertIn("/history", completions("/h"))
@@ -252,14 +253,14 @@ class ViewsTest(unittest.TestCase):
     def test_curses_view_draws_four_zones_and_styles(self):
         screen = _FakeWindow()
         view = _view(screen)
-        view.set_status(session="abc", mode="manual", provider="groq", model="m1", cwd="/tmp", turnos=2, herramientas=6)
+        view.set_status(session="abc", mode="manual", provider="groq", model="m1", path="/tmp", turnos=2, herramientas=6)
         view.live("  [RUN] bash: git status", "run")
         view.live("  [DEGRADADO] unsupported: x", "degraded")
         drawn = _drawn(screen)
         self.assertIn("Yoke v0.15.0", drawn)
         self.assertIn("sesión: abc", drawn)
         self.assertIn("groq: m1", drawn)
-        self.assertIn("cwd: /tmp | turnos: 2", drawn)
+        self.assertIn("path: /tmp | turnos: 2", drawn)
         self.assertNotIn("modo:", screen.cells[(0, 0)][0])
         self.assertNotIn("herramientas:", _drawn(screen))
         self.assertIn("[RUN] bash: git status", drawn)
@@ -373,13 +374,13 @@ class ViewsTest(unittest.TestCase):
     def test_suggestions_popup_limits_five_scrolls_and_submits_on_enter(self):
         screen = _FakeWindow(keys=["/"] + [curses.KEY_DOWN] * 6 + ["\n"])
         view = _view(screen)
-        self.assertEqual(view.read_line("> "), "/memory")
+        self.assertEqual(view.read_line("> "), "/history")
         commands = sorted("/" + name for name in (*MENUS, "quit", "exit"))
         view._suggest_cursor = 6
         view.render(_LineEdit("/"), commands, False)
         drawn = _drawn(screen)
-        self.assertIn("comandos 3-7/14", drawn)
-        self.assertIn("▸ /memory", drawn)
+        self.assertIn("comandos 3-7/15", drawn)
+        self.assertIn("▸ /history", drawn)
         visible = [cmd for cmd in commands if f" {cmd}" in drawn]
         self.assertEqual(len(visible), 5)
 
@@ -398,9 +399,9 @@ class ViewsTest(unittest.TestCase):
     def test_curses_tab_cycles_commands_from_slash(self):
         screen = _FakeWindow(keys=["/", "\t", "\t", "\n"])
         view = _view(screen)
-        self.assertEqual(view.read_line("> "), "/discover")
-        screen.keys = ["/", "\t", "\n"]
         self.assertEqual(view.read_line("> "), "/config")
+        screen.keys = ["/", "\t", "\n"]
+        self.assertEqual(view.read_line("> "), "/cd")
 
     def test_history_panel_truncates_long_lines_and_keeps_prompt_clean(self):
         screen = _FakeWindow(lines=24, cols=80)
@@ -668,7 +669,7 @@ class ViewsTest(unittest.TestCase):
         view = _view(screen)
         view.render()
         hint = screen.cells[(23, 0)][0]
-        self.assertTrue(hint.startswith("↑↓ hist · Tab / · ? · Ctrl+D sale"))
+        self.assertTrue(hint.startswith("↑↓ hist · Tab / y rutas · ? · Ctrl+D sale"))
         self.assertLessEqual(len(hint), 59)
         view.render(in_menu=True)
         self.assertTrue(screen.cells[(23, 0)][0].startswith("↑↓ · Enter · c/e/D"))
@@ -996,7 +997,7 @@ class ViewsTest(unittest.TestCase):
         view = _view(screen)
         view.set_status(
             session="e2fdad1fe16c", mode="manual", provider="groq",
-            model="openai/gpt-oss-20b", cwd="/data/data/com.termux/files/home/Dev/Yoke",
+            model="openai/gpt-oss-20b", path="/data/data/com.termux/files/home/Dev/Yoke",
             turnos=1, herramientas=6,
         )
         view.render()
@@ -1009,7 +1010,7 @@ class ViewsTest(unittest.TestCase):
             text for (y, x), (text, _a) in screen.cells.items()
             if y == 0 and x > len(left)
         )
-        self.assertTrue(right.startswith("cwd: "))
+        self.assertTrue(right.startswith("path: "))
         self.assertTrue(right.endswith("…"))
         self.assertEqual(screen.hlines[0], 1)
 
@@ -1017,14 +1018,14 @@ class ViewsTest(unittest.TestCase):
         wide_view = _view(wide)
         wide_view.set_status(
             session="e2fdad1fe16c", mode="manual", provider="groq",
-            model="openai/gpt-oss-20b", cwd="/data/data/com.termux/files/home/Dev/Yoke",
+            model="openai/gpt-oss-20b", path="/data/data/com.termux/files/home/Dev/Yoke",
             turnos=1, herramientas=6,
         )
         wide_view.render()
         full = "".join(
             text for (y, _x), (text, _a) in sorted(wide.cells.items()) if y == 0
         )
-        self.assertIn("cwd: /data/data/com.termux/files/home/Dev/Yoke | turnos: 1", full)
+        self.assertIn("path: /data/data/com.termux/files/home/Dev/Yoke | turnos: 1", full)
 
     def test_icons_toggle_env_and_encoding(self):
         screen = _FakeWindow()
@@ -1196,6 +1197,61 @@ class ViewsTest(unittest.TestCase):
             self.assertIn("cantidad: 7", drawn)
             self.assertNotIn("actual:", drawn)
             self.assertNotIn("en sqlite", drawn)
+        finally:
+            temp.cleanup()
+
+
+    def test_path_completions_for_cd_and_ruta_fields(self):
+        temp = tempfile.TemporaryDirectory()
+        try:
+            root = Path(temp.name)
+            (root / "Dev" / "Yoke").mkdir(parents=True)
+            (root / "Docs").mkdir()
+            (root / ".oculto").mkdir()
+            (root / "nota.txt").write_text("hola", encoding="utf-8")
+            base = str(root)
+            self.assertEqual(path_completions("", base), ["Dev/", "Docs/", "nota.txt"])
+            self.assertEqual(path_completions("D", base), ["Dev/", "Docs/"])
+            self.assertEqual(
+                path_completions("/cd ", base),
+                ["/cd Dev/", "/cd Docs/", "/cd nota.txt"],
+            )
+            self.assertEqual(path_completions("/cd D", base), ["/cd Dev/", "/cd Docs/"])
+            self.assertEqual(path_completions("Dev/", base), ["Dev/Yoke/"])
+            self.assertEqual(
+                path_completions("..", str(root / "Dev")),
+                ["../Dev/", "../Docs/", "../nota.txt"],
+            )
+            self.assertEqual(path_completions("zzz", base), [])
+        finally:
+            temp.cleanup()
+
+    def test_curses_tab_completes_cd_argument_and_ruta_field(self):
+        temp = tempfile.TemporaryDirectory()
+        try:
+            root = Path(temp.name)
+            (root / "Dev").mkdir()
+            (root / "Docs").mkdir()
+            screen = _FakeWindow(keys=[*"/cd D", "\t", "\t", "\n"])
+            view = _view(screen)
+            view.set_status(path=str(root))
+            frames: list[str] = []
+            original = view.render
+
+            def capture(*args, **kwargs):
+                frames.append(_drawn(screen))
+                return original(*args, **kwargs)
+
+            view.render = capture
+            self.assertEqual(view.read_line("> "), "/cd Docs/")
+            self.assertTrue(any("rutas 1-2/2" in frame for frame in frames))
+
+            screen2 = _FakeWindow(keys=[*"D", "\t", "\n"])
+            view2 = _view(screen2)
+            view2.set_status(path=str(root))
+            self.assertEqual(
+                view2.ask("  ruta (vacío = path actual, '-' restaura): "), "Dev/"
+            )
         finally:
             temp.cleanup()
 

@@ -34,7 +34,7 @@ def _status(state: ShellState) -> dict[str, str]:
             or ("(config directa)" if connected else "(sin conexión)")
         ),
         "model": state.connection.model or "(sin modelo)",
-        "cwd": state.session.cwd,
+        "path": state.session.cwd,
         "turnos": len(state.session.turnos),
         "herramientas": len(state.registry.active()),
     }

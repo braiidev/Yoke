@@ -37,7 +37,7 @@ SHORTCUTS = (
     ("Global", "Esc cancela/vuelve · Enter confirma/envía · ↑↓ navega · sin números"),
     ("Z3 prompt", "> mensaje · opción ▸ menú · texto:/número: campos · ↑↓ historial"),
     ("Z2 lista", "↑↓ filas y barra · Enter selecciona fila o ejecuta botón · ←→ botones"),
-    ("Ventanita /", "↑↓/RePg eligen · Enter escribe y envía · Tab solo escribe · Esc cierra"),
+    ("Ventanita /", "↑↓/RePg eligen · Enter escribe y envía · Tab completa /comandos y rutas · Esc cierra"),
     ("Atajos", "c crear/agregar · e editar fila · D eliminar fila · ? atajos · Ctrl+D sale"),
     ("Confirmar", "D: Enter confirma, otra tecla cancela · Riesgo: ←→ o/a/c + Enter"),
 )
@@ -80,7 +80,7 @@ def prompt_label(role: str, unicode_ok: bool = True, prompt: str = "") -> str:
             return "parámetros: " if unicode_ok else "parametros: "
         if "etiquetas" in p or "tags" in p:
             return "etiquetas: "
-        if "path" in p or "ruta" in p:
+        if "directorio" in p or "path" in p or "ruta" in p:
             return "ruta: "
         if "command" in p or "comando" in p:
             return "comando: "
@@ -93,7 +93,7 @@ def prompt_label(role: str, unicode_ok: bool = True, prompt: str = "") -> str:
 def prompt_hint(role: str, unicode_ok: bool = True) -> str:
     """Línea de ayuda fija de Zona 3."""
     hints = {
-        "prompt": "↑↓ historial · Tab completa /comandos · ? atajos · Ctrl+D sale",
+        "prompt": "↑↓ historial · Tab completa /comandos y rutas · ? atajos · Ctrl+D sale",
         "menu": "↑↓ filas y barra · ←→ botones · Enter elige · c/e/D · ? atajos · Esc volver (sin escribir)",
         "pick": "↑↓ fila · Enter confirma · Esc cancela (sin escribir)",
         "field": "Enter confirma · Esc cancela · Ctrl+U limpia",
@@ -105,7 +105,7 @@ def prompt_hint(role: str, unicode_ok: bool = True) -> str:
 def compact_hint(role: str, unicode_ok: bool = True) -> str:
     """Variante corta de la ayuda de Z3 cuando el ancho no alcanza."""
     hints = {
-        "prompt": "↑↓ hist · Tab / · ? · Ctrl+D sale",
+        "prompt": "↑↓ hist · Tab / y rutas · ? · Ctrl+D sale",
         "menu": "↑↓ · Enter · c/e/D · ? · Esc",
         "pick": "↑↓ · Enter · Esc",
         "field": "Enter · Esc · Ctrl+U",
@@ -268,6 +268,16 @@ def is_menu_prompt(prompt: str) -> bool:
 def is_pick_prompt(prompt: str) -> bool:
     """True si el prompt pide `nombre o número` / `número o id` de una lista."""
     return bool(_PICK_RE.match(prompt))
+
+
+def is_ruta_prompt(prompt: str) -> bool:
+    """True si el campo de Z3 pide una ruta (rotulación `ruta:`)."""
+    return prompt_label("field", prompt=prompt) == "ruta: "
+
+
+def is_cd_argument(buffer: str) -> bool:
+    """True si el prompt principal está escribiendo el argumento de `/cd`."""
+    return buffer.startswith("/cd ")
 
 
 def action_for_title(labels: list[str]) -> str | None:

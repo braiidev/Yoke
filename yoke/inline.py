@@ -12,6 +12,8 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+from .paths import resolve_path
+
 _BOOL_CHOICES: tuple[tuple[object, str], ...] = ((False, "No"), (True, "Sí"))
 
 
@@ -36,7 +38,7 @@ class InlineField:
                     return label
             return str(value)
         if self.kind == "path":
-            return str(value) if value else "(cwd actual)"
+            return str(value) if value else "(path actual)"
         if self.cero and not value:
             return self.cero
         if self.unidad:
@@ -59,7 +61,7 @@ class InlineField:
         candidate = max(float(self.minimum), min(float(self.maximum), candidate))
         return (int(candidate) if self.entero else round(candidate, 6)), False
 
-    def parse(self, raw: str) -> tuple[object | None, str | None]:
+    def parse(self, raw: str, base: str | None = None) -> tuple[object | None, str | None]:
         """Acepta la etiqueta visible, el valor canónico o un número en rango."""
         text = raw.strip()
         if not text:
@@ -82,10 +84,10 @@ class InlineField:
         if self.kind == "path":
             if not text:
                 return "", None
-            path = Path(text).expanduser()
+            path = resolve_path(text, base)
             if not path.is_dir():
-                return None, "default_cwd debe ser un directorio existente."
-            return str(path.resolve()), None
+                return None, "La ruta debe ser un directorio existente."
+            return str(path), None
         kind = int if self.entero else float
         try:
             parsed = kind(text)
@@ -98,7 +100,7 @@ class InlineField:
     def field_prompt(self, value: object) -> str:
         """Texto del campo Z3 cuando el ajuste no se puede ciclar."""
         if self.kind == "path":
-            return f"  {self.etiqueta} [{self.display(value)}] (vacío = cwd actual, '-' restaura): "
+            return f"  {self.etiqueta} [{self.display(value)}] (vacío = path actual, '-' restaura): "
         if self.kind == "choice":
             options = ", ".join(label for _, label in self.choices)
             return f"  {self.etiqueta} [{self.display(value)}] ({options}, '-' restaura): "

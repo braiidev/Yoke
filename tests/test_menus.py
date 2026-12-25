@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -762,6 +763,60 @@ class MenusTest(unittest.TestCase):
         self.assertIn("respuesta   :", text)
         self.assertIn("[1] ", text)
         self.assertIn("[2] ", text)  # sin filtrar el listado
+
+    def test_cd_changes_only_the_session_path(self) -> None:
+        other = self.root / "otro"
+        other.mkdir()
+        nested = other / "interno"
+        nested.mkdir()
+        process_cwd = os.getcwd()
+        dispatch(self.state, "cd", str(other))
+        self.assertEqual(self.session.cwd, str(other))
+        self.assertEqual(os.getcwd(), process_cwd)
+        self.assertEqual(self.store.get_config().default_cwd, "")
+        self.assertIn(f"[OK] path: {other}", self.io.text())
+
+        # Relativa al path de la sesión, no al cwd del proceso.
+        dispatch(self.state, "cd", "interno")
+        self.assertEqual(self.session.cwd, str(nested))
+        dispatch(self.state, "cd", "..")
+        self.assertEqual(self.session.cwd, str(other))
+
+        dispatch(self.state, "cd", str(self.root / "no-existe"))
+        self.assertEqual(self.session.cwd, str(other))
+        self.assertIn("[ERROR] La ruta no es un directorio existente.", self.io.text())
+
+    def test_cd_without_argument_asks_ruta_and_applies(self) -> None:
+        other = self.root / "otro"
+        other.mkdir()
+        self.io.answers = [str(other)]
+        dispatch(self.state, "cd")
+        self.assertEqual(self.session.cwd, str(other))
+        self.assertIn("  path  : ", self.io.text())
+        self.assertIn(f"[OK] path: {other}", self.io.text())
+
+    def test_session_uses_path_label_instead_of_cwd(self) -> None:
+        self.io.answers = ["volver"]
+        dispatch(self.state, "session")
+        text = self.io.text()
+        self.assertIn("path        : ", text)
+        self.assertNotIn("cwd:", text)
+
+    def test_config_path_field_uses_spanish_message_and_ruta_label(self) -> None:
+        from yoke.inline import INLINE_CONFIG_BY_KEY
+        from yoke.ui_format import is_ruta_prompt, prompt_label
+
+        field = INLINE_CONFIG_BY_KEY["default_cwd"]
+        (self.root / "otro").mkdir()
+        prompt = field.field_prompt("")
+        self.assertIn("(path actual)", prompt)
+        self.assertEqual(prompt_label("field", prompt=prompt), "ruta: ")
+        self.assertTrue(is_ruta_prompt(prompt))
+        self.assertEqual(field.parse("otro", base=str(self.root))[0], str(self.root / "otro"))
+        self.assertEqual(
+            field.parse("no-existe", base=str(self.root))[1],
+            "La ruta debe ser un directorio existente.",
+        )
 
     def test_history_pair_gesture_from_z2_directly(self) -> None:
         self.session.turnos = [Turno(peticion="uno", resultado="Uno"), Turno(peticion="dos", resultado="Dos")]

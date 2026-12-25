@@ -20,6 +20,7 @@ from .gate import TerminalGate
 from .inline import INLINE_CONFIG_FIELDS, InlineField, _norm, inline_row
 from .models import Risk, ToolManifest
 from .operators import ModelError, fetch_models
+from .paths import resolve_path
 from .registry import Registry
 from .session import Session, default_session_dir
 
@@ -35,6 +36,7 @@ Comandos:
   /provider   proveedores y conexión
   /model      modelo del proveedor activo
   /session    sesiones y nombre
+  /cd         cambiar el path de la sesión
   /history    turnos de la sesión actual
   /new        sesión nueva
   /config     ajustes y paletas
@@ -53,6 +55,9 @@ class MenuIO:
 
     def out(self, text: str = "") -> None:
         print(text)
+
+    def live(self, text: str = "", style: str = "") -> None:
+        self.out(text)
 
     def ask(self, prompt: str = "  > ") -> str:
         return input(prompt).strip()
@@ -648,7 +653,7 @@ def menu_session(state: ShellState) -> None:
             _state_row("actual", state.session.id, 12),
             _state_row("nombre", state.session.nombre or "(sin nombre)", 12),
             _state_row("ruta", state.session_path, 12),
-            _state_row("cwd", state.session.cwd, 12),
+            _state_row("path", state.session.cwd, 12),
             _state_row("modo", state.session.mode, 12),
             _state_row("proveedor", state.connection.provider or "(directa)", 12),
             _state_row("modelo", state.connection.model or "(sin modelo)", 12),
@@ -664,7 +669,7 @@ def menu_session(state: ShellState) -> None:
                 lines.append(
                     f"  {mark} [{index}] {label}  "
                     f"turnos: {len(data.get('turnos', []))}  "
-                    f"cwd: {data.get('cwd', '?')}"
+                    f"path: {data.get('cwd', '?')}"
                 )
         else:
             lines.append("  (sin sesiones)")
@@ -698,7 +703,7 @@ def menu_session(state: ShellState) -> None:
             _replace_session(state.session, loaded)
             state.session_path = path
             state.session.model = state.connection.model or None
-            _line(state, f"  [OK] sesión abierta: {state.session.id}  cwd: {state.session.cwd}")
+            _line(state, f"  [OK] sesión abierta: {state.session.id}  path: {state.session.cwd}")
         elif choice == "renombrar":
             name = _ask(state, "  nombre (vacío = quitar nombre): ")
             if is_current:
@@ -818,6 +823,40 @@ def menu_history(state: ShellState) -> None:
     _line(state, "  [OK] historial de prompt limpiado")
 
 
+def _apply_cd(state: ShellState, raw: str, to_panel: bool = False) -> bool:
+    target = resolve_path(raw, state.session.cwd)
+    if not target.is_dir():
+        message = "La ruta no es un directorio existente."
+        if to_panel:
+            _line(state, f"  {message}")
+        else:
+            state.io.live(f"[ERROR] {message}", "error")
+        return False
+    state.session.cwd = str(target)
+    message = f"[OK] path: {state.session.cwd}"
+    if to_panel:
+        _line(state, f"  {message}")
+    else:
+        state.io.live(message, "ok")
+    return True
+
+
+def menu_cd(state: ShellState, rest: str = "") -> None:
+    """Cambia el path de la sesión actual; sin argumento pide una `ruta:`."""
+    if rest:
+        _apply_cd(state, rest)
+        return
+    while True:
+        _line(state)
+        _line(state, "  -- /cd --")
+        _line(state, _state_row("path", state.session.cwd, 6))
+        raw = _ask(state, "  ruta (vacío = volver): ")
+        if not raw:
+            return
+        if _apply_cd(state, raw, to_panel=True):
+            return
+
+
 def menu_new(state: ShellState) -> None:
     if not _confirm(
         state,
@@ -836,7 +875,7 @@ def menu_new(state: ShellState) -> None:
     _replace_session(state.session, fresh)
     state.session_path = default_session_dir() / f"{fresh.id}.json"
     state.session.save(state.session_path)
-    _line(state, f"  [OK] sesión nueva: {fresh.id}  cwd: {fresh.cwd}")
+    _line(state, f"  [OK] sesión nueva: {fresh.id}  path: {fresh.cwd}")
 
 
 def _apply_config(state: ShellState, config: Config) -> None:
@@ -880,7 +919,11 @@ def _edit_config_field(state: ShellState, config: Config, field: InlineField, ge
     raw = _ask(state, field.field_prompt(current))
     if raw == "":
         return
-    value, error = (field.default, None) if raw == "-" else field.parse(raw)
+    value, error = (
+        (field.default, None)
+        if raw == "-"
+        else field.parse(raw, base=state.session.cwd)
+    )
     if error:
         _line(state, f"  [WARN] {error}")
         return
@@ -969,6 +1012,7 @@ MENUS = {
     "provider": menu_provider,
     "model": menu_model,
     "session": menu_session,
+    "cd": menu_cd,
     "history": menu_history,
     "new": menu_new,
     "config": menu_config,
@@ -984,10 +1028,13 @@ def dispatch(state: ShellState, name: str, rest: str = "") -> str:
     if handler is None:
         _line(state, f"Comando desconocido: /{name}. Usá /help.")
         return "ok"
-    if rest:
+    if rest and name != "cd":
         _line(state, "  Los comandos usan submenú; sin argumentos.")
     try:
-        handler(state)
+        if name == "cd":
+            handler(state, rest)
+        else:
+            handler(state)
     except EOFError:
         pass
     return "ok"
