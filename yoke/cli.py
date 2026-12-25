@@ -251,6 +251,11 @@ def main(argv: list[str] | None = None) -> int:
         def _attach(tui_view):
             state.io = tui_view
             gate.view = tui_view
+            try:
+                tui_view.history = store.load_prompt_history()
+                tui_view._persist_prompt_history = store.append_prompt_history
+            except Exception:
+                tui_view.history = []
             _banner(session, registry, state.session_path, tui_view, connection)
             return _repl(state, live_client)
 

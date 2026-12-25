@@ -233,6 +233,11 @@ class Store:
                     resultado_o_error TEXT NOT NULL,
                     estado TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS prompt_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    text TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
                 """
             )
             config_cols = {
@@ -484,6 +489,39 @@ class Store:
                     resultado_o_error,
                     estado,
                 ),
+            )
+
+    # --- historial de prompt (persistente, solo UI) ---
+
+    def load_prompt_history(self, limit: int = 500) -> list[str]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT text FROM ("
+                "  SELECT id, text FROM prompt_history ORDER BY id DESC LIMIT ?"
+                ") ORDER BY id ASC",
+                (limit,),
+            ).fetchall()
+        return [row["text"] for row in rows]
+
+    def append_prompt_history(self, text: str, *, limit: int = 500) -> None:
+        value = text.strip()
+        if not value:
+            return
+        with self._connection() as conn:
+            last = conn.execute(
+                "SELECT text FROM prompt_history ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if last and last["text"] == value:
+                return
+            conn.execute(
+                "INSERT INTO prompt_history (text, created_at) VALUES (?, ?)",
+                (value, __import__('time').time()),
+            )
+            conn.execute(
+                "DELETE FROM prompt_history WHERE id NOT IN ("
+                "  SELECT id FROM prompt_history ORDER BY id DESC LIMIT ?"
+                ")",
+                (limit,),
             )
 
     def executions(self, limit: int = 100) -> list[dict]:

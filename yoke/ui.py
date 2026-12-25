@@ -364,14 +364,32 @@ def edit_key(key: object, edit: _LineEdit, history: list[str]) -> bool:
         if key == curses.KEY_UP or key == curses.KEY_DOWN:
             if not history:
                 return True
+            if key == curses.KEY_UP:
+                if edit.history is None:
+                    edit.draft = edit.buffer
+                    edit.history = len(history) - 1
+                elif edit.history > 0:
+                    edit.history -= 1
+                else:
+                    # ya está en el más antiguo
+                    edit.buffer = history[edit.history]
+                    edit.cursor = len(edit.buffer)
+                    return True
+                edit.buffer = history[edit.history]
+                edit.cursor = len(edit.buffer)
+                return True
+            # DOWN
             if edit.history is None:
-                edit.draft = edit.buffer
-                edit.history = len(history) - 1 if key == curses.KEY_UP else 0
+                return True
+            if edit.history < len(history) - 1:
+                edit.history += 1
+                edit.buffer = history[edit.history]
+                edit.cursor = len(edit.buffer)
             else:
-                step = -1 if key == curses.KEY_UP else 1
-                edit.history = max(0, min(len(history) - 1, edit.history + step))
-            edit.buffer = history[edit.history]
-            edit.cursor = len(edit.buffer)
+                # bajar más allá del último: restaurar borrador (prompt vacío/sucio original)
+                edit.history = None
+                edit.buffer = edit.draft
+                edit.cursor = len(edit.buffer)
             return True
     if key == "\x15":  # Ctrl+U
         edit.buffer = ""
@@ -493,6 +511,7 @@ class CursesView(MenuIO):
         self.panel: list[str] = []
         self.history: list[str] = []
         self._ask_history: list[str] = []
+        self._persist_prompt_history = None  # callable(str) -> None, inyectado por cli
         self._scroll = 0
         self._suggest_cursor = 0
         self._suggest_dismissed = False
@@ -1018,8 +1037,12 @@ class CursesView(MenuIO):
         return key
 
     def _add_history(self, history: list[str], text: str) -> None:
-        if not history or history[-1] != text:
-            history.append(text)
+        value = text.strip()
+        if not value:
+            return
+        if history and history[-1] == value:
+            return
+        history.append(value)
 
     def _arm_close_after(self, title: str | None = None) -> None:
         """Cierra el submenú al completar la acción, sin tocar `menus.py`."""
@@ -1127,7 +1150,8 @@ class CursesView(MenuIO):
                 continue
 
             if matches:
-                if key in nav_keys:
+                # Mientras navegás historial, ↑/↓ siguen siendo historial (no sugerencias).
+                if key in nav_keys and not (edit.history is not None and key in (getattr(curses, 'KEY_UP', None), getattr(curses, 'KEY_DOWN', None))):
                     delta = -1 if key in (curses.KEY_UP, curses.KEY_PPAGE) else 1
                     page = MAX_SUGGESTIONS if key in (curses.KEY_PPAGE, curses.KEY_NPAGE) else 1
                     self._suggest_cursor = (self._suggest_cursor + delta * page) % len(matches)
@@ -1149,7 +1173,7 @@ class CursesView(MenuIO):
                     self._suggest_cursor = index % len(matches)
                     continue
                 if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER):
-                    return self._submit(matches[self._suggest_cursor], history, prompt_label(self._role, self._unicode))
+                    return self._submit(matches[self._suggest_cursor], history, prompt_label(self._role, self._unicode, prompt))
             elif menu and not edit.buffer:
                 if key == "?":
                     self._help_open = True
@@ -1311,6 +1335,12 @@ class CursesView(MenuIO):
     def _submit(self, line: str, history: list[str], echo_label: str | None = None) -> str:
         if line.strip():
             self._add_history(history, line)
+            # Persistir solo historial del prompt principal (no campos sensibles).
+            if history is self.history and self._persist_prompt_history is not None:
+                try:
+                    self._persist_prompt_history(line)
+                except Exception:
+                    pass
         if echo_label is not None:
             self.live(echo_label + line, "")
         return line
