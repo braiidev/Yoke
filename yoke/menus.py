@@ -176,6 +176,21 @@ def _pick(state: ShellState, label: str, items: list[str]) -> str | None:
     return raw if raw in items else None
 
 
+def _names(items) -> list[str]:
+    return [item.name for item in items]
+
+
+def _pick_provider(state: ShellState, label: str, providers: list[Provider]) -> Provider | None:
+    name = _pick(state, label, _names(providers))
+    if not name:
+        return None
+    provider = state.store.get_provider(name)
+    if provider is None:
+        _line(state, "  Provider inexistente.")
+        return None
+    return provider
+
+
 def _replace_session(target: Session, source: Session) -> None:
     target.__dict__.clear()
     target.__dict__.update(source.__dict__)
@@ -231,6 +246,14 @@ def _tool_lines(tools: list[ToolManifest], selected: str | None) -> list[str]:
             f"  {mark} [{index}] {manifest.name} [{manifest.risk.value}]: "
             f"{manifest.description}"
         )
+    if selected:
+        current = next((m for m in tools if m.name == selected), None)
+        if current is not None:
+            lines.append(f"  detalle: {current.name}")
+            lines.append(f"  risk: {current.risk.value}")
+            lines.append(f"  tags: {', '.join(current.tags) if current.tags else '(sin tags)'}")
+            params = json.dumps(current.parameters, ensure_ascii=False)
+            lines.append(f"  parameters: {params}")
     lines.append(
         "  Aviso: una fila nueva solo registra el catálogo; sin handler en "
         "yoke/tools.py su ejecución dará error."
@@ -238,6 +261,13 @@ def _tool_lines(tools: list[ToolManifest], selected: str | None) -> list[str]:
     return lines
 
 
+def _ask_nonempty(state: ShellState, prompt: str) -> str | None:
+    value = _ask(state, prompt)
+    return value or None
+
+
+def _confirm(state: ShellState, title: str, lines: list[str]) -> bool:
+    return _menu(state, title, [("confirmar", "confirmar")], lines) == "confirmar"
 def _parse_json_field(
     raw: str, fallback, expected: type
 ) -> tuple[object | None, str | None]:
@@ -254,13 +284,13 @@ def _parse_json_field(
 
 
 def _add_tool(state: ShellState, tools: list[ToolManifest]) -> str | None:
-    name = _ask(state, "  nombre (vacío para cancelar): ")
+    name = _ask_nonempty(state, "  nombre (vacío para cancelar): ")
     if not name:
         return None
     if any(manifest.name == name for manifest in tools):
         _line(state, "  Esa herramienta ya existe.")
         return None
-    description = _ask(state, "  descripción (vacío para cancelar): ")
+    description = _ask_nonempty(state, "  descripción (vacío para cancelar): ")
     if not description:
         return None
     risk = _ask(state, "  risk [read] (read/write/exec/net): ").lower() or "read"
@@ -301,11 +331,7 @@ def _add_tool(state: ShellState, tools: list[ToolManifest]) -> str | None:
 
 
 def _edit_tool(state: ShellState, tools: list[ToolManifest]) -> None:
-    name = _pick(
-        state,
-        "  nombre o número a editar (vacío para volver): ",
-        [manifest.name for manifest in tools],
-    )
+    name = _pick(state, "  nombre o número a editar (vacío para volver): ", _names(tools))
     if not name:
         return
     if name in BOOTSTRAP_TOOL_NAMES:
@@ -351,23 +377,17 @@ def _edit_tool(state: ShellState, tools: list[ToolManifest]) -> None:
 
 
 def _delete_tool(state: ShellState, tools: list[ToolManifest]) -> str | None:
-    name = _pick(
-        state,
-        "  nombre o número a eliminar (vacío para volver): ",
-        [manifest.name for manifest in tools],
-    )
+    name = _pick(state, "  nombre o número a eliminar (vacío para volver): ", _names(tools))
     if not name:
         return None
     if name in BOOTSTRAP_TOOL_NAMES:
         _line(state, "  Las herramientas predeterminadas no se eliminan.")
         return None
-    choice = _menu(
+    if not _confirm(
         state,
         "/tools · eliminar",
-        [("confirmar", "confirmar")],
         [f"  se eliminará {name} del catálogo (execution_log no se borra)"],
-    )
-    if choice != "confirmar":
+    ):
         return None
     if state.store.delete_tool(name):
         _line(state, f"  [OK] herramienta eliminada: {name}")
@@ -464,18 +484,9 @@ def menu_provider(state: ShellState) -> None:
         if choice is None:
             return
         if choice == "seleccionar":
-            name = _pick(
-                state,
-                "  nombre o número del provider (vacío para volver): ",
-                [p.name for p in providers],
-            )
-            if not name:
-                continue
-            provider = state.store.get_provider(name)
-            if provider is None:
-                _line(state, "  Provider inexistente.")
-                continue
-            _activate(state, provider)
+            provider = _pick_provider(state, "  nombre o número del provider (vacío para volver): ", providers)
+            if provider:
+                _activate(state, provider)
         elif choice == "agregar":
             _add_provider(state, providers)
         elif choice == "editar":
@@ -485,20 +496,18 @@ def menu_provider(state: ShellState) -> None:
 
 
 def _add_provider(state: ShellState, providers: list[Provider]) -> None:
-    name = _ask(state, "  nombre (vacío para cancelar): ")
+    name = _ask_nonempty(state, "  nombre (vacío para cancelar): ")
     if not name:
         return
     if any(p.name == name for p in providers):
         _line(state, "  Ese provider ya existe.")
         return
-    base_url = _ask(state, "  base_url (vacío para cancelar): ")
+    base_url = _ask_nonempty(state, "  base_url (vacío para cancelar): ")
     if not base_url:
         return
     api_key = _ask(state, "  api_key (Enter = vacía): ")
     effort = _choose_effort(state, None)
-    provider = Provider(
-        name=name, base_url=base_url, api_key=api_key, reasoning_effort=effort
-    )
+    provider = Provider(name=name, base_url=base_url, api_key=api_key, reasoning_effort=effort)
     state.store.save_provider(provider)
     _line(state, f"  [OK] provider agregado: {name}")
     if not state.connection.provider:
@@ -506,16 +515,8 @@ def _add_provider(state: ShellState, providers: list[Provider]) -> None:
 
 
 def _edit_provider(state: ShellState, providers: list[Provider]) -> None:
-    name = _pick(
-        state,
-        "  nombre o número a editar (vacío para volver): ",
-        [p.name for p in providers],
-    )
-    if not name:
-        return
-    provider = state.store.get_provider(name)
+    provider = _pick_provider(state, "  nombre o número a editar (vacío para volver): ", providers)
     if provider is None:
-        _line(state, "  Provider inexistente.")
         return
     _line(state, f"  base_url actual: {provider.base_url}")
     provider.base_url = _ask(state, "  base_url (Enter mantiene): ", provider.base_url)
@@ -536,21 +537,14 @@ def _edit_provider(state: ShellState, providers: list[Provider]) -> None:
 
 
 def _delete_provider(state: ShellState, providers: list[Provider]) -> None:
-    name = _pick(
-        state,
-        "  nombre o número a eliminar (vacío para volver): ",
-        [p.name for p in providers],
-    )
-    if not name:
+    provider = _pick_provider(state, "  nombre o número a eliminar (vacío para volver): ", providers)
+    if provider is None:
         return
-    if name == state.connection.provider:
-        _line(
-            state,
-            "  No se puede eliminar el provider activo; seleccioná otro primero.",
-        )
+    if provider.name == state.connection.provider:
+        _line(state, "  No se puede eliminar el provider activo; seleccioná otro primero.")
         return
-    if state.store.delete_provider(name):
-        _line(state, f"  [OK] provider eliminado: {name}")
+    if state.store.delete_provider(provider.name):
+        _line(state, f"  [OK] provider eliminado: {provider.name}")
     else:
         _line(state, "  Provider inexistente.")
 
@@ -586,7 +580,7 @@ def menu_model(state: ShellState) -> None:
                 _line(state, f"  [OK] modelo: {selected}")
                 return
         elif choice == "ingresar":
-            selected = _ask(state, "  id del modelo (vacío para cancelar): ")
+            selected = _ask_nonempty(state, "  id del modelo (vacío para cancelar): ")
             if selected:
                 set_model(state.store, conn, state.session, selected)
                 _line(state, f"  [OK] modelo: {selected}")
@@ -674,13 +668,11 @@ def menu_history(state: ShellState) -> None:
 
 
 def menu_new(state: ShellState) -> None:
-    choice = _menu(
+    if not _confirm(
         state,
         "/new",
-        [("confirmar", "confirmar")],
         [f"  se guardará la sesión actual ({state.session.id}) y se creará una nueva"],
-    )
-    if choice != "confirmar":
+    ):
         return
     state.session.save(state.session_path)
     fresh = Session.new(

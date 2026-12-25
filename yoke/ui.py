@@ -1370,10 +1370,10 @@ class CursesView(MenuIO):
         parts = text.split("\n") if "\n" in text else [text]
         title = panel_title(parts)
         if title:
-            # Solo se conservan resultados de /discover y filas del mismo submenú,
-            # sin arrastrar listas de otros menús ni repetir las que ya se reimprimen.
+            # Solo se conservan resultados de /discover entre búsquedas.
+            # Los demás submenús se reimprimen completos en cada vuelta.
             carried: list[str] = []
-            if title == self._prev_title or title == "/discover":
+            if title == "/discover":
                 seen: set[str] = set()
                 for line in self.panel:
                     if _TITLE_RE.match(line):
@@ -1386,12 +1386,28 @@ class CursesView(MenuIO):
             self.panel = parts + carried
             self._prev_title = title
             self._subaction = None
+            marked = None
+            for raw_index, line in enumerate(self.panel):
+                if re.match(r"^\s*\*\s*\[", line):
+                    m = _LIST_RE.match(line)
+                    if m:
+                        marked = m.group(2)
+                        break
             self._selected_marker = (
-                self._panel_marker if title == "/tools" and self._panel_marker else None
+                self._panel_marker if title == "/tools" and self._panel_marker else marked
             )
             self._panel_marker = None
             self._detail_marker = None
-            self._list_cursor = 0
+            focus = focusable_indices(self.panel)
+            if self._selected_marker is not None:
+                for i, raw in enumerate(focus):
+                    if row_marker(self.panel, raw) == self._selected_marker:
+                        self._list_cursor = i
+                        break
+                else:
+                    self._list_cursor = 0
+            else:
+                self._list_cursor = 0
             self._bar_cursor = 0
             self._in_bar = title == "/discover"
             self._bar_cursor = 2 if title == "/discover" else 0  # [ volver ] por defecto
@@ -1425,7 +1441,9 @@ class CursesView(MenuIO):
         if self._preselect is not None and is_pick_prompt(prompt):
             answer = self._preselect
             self._preselect = None
-            self._arm_close_after()
+            # No cerrar submenú aquí: seleccionar/editar/abrir pueden necesitar
+            # seguir en el mismo menú (ej. /tools marca selección y vuelve al loop).
+            # El cierre lo decide out() ante [OK] o el handler del menú.
             return self._submit(answer, self._ask_history)
         if self._auto_confirm_delete:
             if panel_title(self.panel).endswith("· eliminar"):
