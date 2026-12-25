@@ -36,6 +36,7 @@ from yoke.ui import (
     prompt_role,
     shortcut_answer,
     should_use_tui,
+    status_icon,
     status_style,
     suggestion_page,
     unnumbered,
@@ -265,7 +266,7 @@ class ViewsTest(unittest.TestCase):
         self.assertIn("[RUN] bash: git status", drawn)
         self.assertIn("[DEGRADADO] unsupported: x", drawn)
         self.assertEqual(len(screen.hlines), 2)  # estado | Z2/Z3 (sin contenido en Z2)
-        self.assertEqual(screen.hlines, [2, 21])
+        self.assertEqual(screen.hlines, [1, 21])
         self.assertEqual(screen.cells[(22, 0)][0], "[manual] > ")
 
     def test_effort_shows_bullets_without_numbers_and_enter_applies_option(self):
@@ -572,13 +573,13 @@ class ViewsTest(unittest.TestCase):
         screen = _FakeWindow()
         view = _view(screen)
         view.render()
-        self.assertEqual(screen.hlines, [2, 21])
+        self.assertEqual(screen.hlines, [1, 21])
         self.assertEqual(screen.cells[(22, 0)][0], "[manual] > ")
 
         commands = sorted("/" + name for name in (*MENUS, "quit", "exit"))
         view.render(_LineEdit("/"), commands, False)
         self.assertEqual(len(screen.hlines), 3)
-        self.assertGreater(screen.hlines[1], 3)
+        self.assertGreater(screen.hlines[1], 2)
         self.assertEqual(screen.hlines[2], 21)
         self.assertTrue(screen.cells[(22, 0)][0].startswith("[manual] > "))
 
@@ -588,7 +589,7 @@ class ViewsTest(unittest.TestCase):
         self.assertIn("[agregar]  [ volver ]", _drawn(screen))
         view.panel = []
         view.render()
-        self.assertEqual(screen.hlines, [2, 21])
+        self.assertEqual(screen.hlines, [1, 21])
 
     def test_out_does_not_duplicate_lists_or_leak_between_menus(self):
         screen = _FakeWindow()
@@ -688,7 +689,7 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(view.ask("  > "), "buscar")
         self.assertEqual(view.ask("  texto a buscar (vacío para volver): "), "")
         self.assertEqual(view.panel, [])
-        self.assertEqual(screen.hlines, [2, 21])
+        self.assertEqual(screen.hlines, [1, 21])
 
         screen = _FakeWindow(keys=[curses.KEY_LEFT, curses.KEY_LEFT, "\n"])
         view = _view(screen)
@@ -804,13 +805,13 @@ class ViewsTest(unittest.TestCase):
         view.live("read, write, edit, search, list y bash", "response")
         view.live("  [INFO] nota informativa", "info")
         view.live("  [WARN] no se pudo cargar", "degraded")
-        self.assertEqual(view.transcript[0], ("> que herramientas tenés", ""))
+        self.assertEqual(view.transcript[0], ("❯ que herramientas tenés", ""))
         self.assertEqual(
             view.transcript[1],
-            ("read, write, edit, search, list y bash", "response"),
+            ("↳ read, write, edit, search, list y bash", "response"),
         )
-        self.assertEqual(view.transcript[2], ("  [INFO] nota informativa", "info"))
-        self.assertEqual(view.transcript[3], ("  [WARN] no se pudo cargar", "warn"))
+        self.assertEqual(view.transcript[2], ("● [INFO] nota informativa", "info"))
+        self.assertEqual(view.transcript[3], ("▲ [WARN] no se pudo cargar", "warn"))
         view.render()
         self.assertEqual(screen.cells[(22, 0)][0], "[auto] > ")
         label_attr = screen.cells[(22, 0)][1]
@@ -829,7 +830,7 @@ class ViewsTest(unittest.TestCase):
         view.live("[INFO] dos")
         view.live("[INFO] tres")
         rows = view._transcript_rows(80)
-        self.assertEqual([text for text, _ in rows], ["[INFO] dos", "[INFO] tres"])
+        self.assertEqual([text for text, _ in rows], ["● [INFO] dos", "● [INFO] tres"])
 
         commands = sorted("/" + name for name in (*MENUS, "quit", "exit"))
         screen2 = _FakeWindow(keys=["/", "\n"])
@@ -918,9 +919,93 @@ class ViewsTest(unittest.TestCase):
             screen = _FakeWindow(keys=[*"hola", "\n"])
             tui = _view(screen)
             tui.read_line("> ")
-            self.assertIn(("> hola", ""), tui.transcript)
+            self.assertIn(("❯ hola", ""), tui.transcript)
         finally:
             temp.cleanup()
+
+
+    def test_status_single_row_truncates_right_block(self):
+        screen = _FakeWindow(cols=80)
+        view = _view(screen)
+        view.set_status(
+            session="e2fdad1fe16c", mode="manual", provider="groq",
+            model="openai/gpt-oss-20b", cwd="/data/data/com.termux/files/home/Dev/Yoke",
+            turnos=1, herramientas=6,
+        )
+        view.render()
+        left, left_attr = screen.cells[(0, 0)]
+        self.assertEqual(
+            left, "Yoke v0.15.0 | sesión: e2fdad1fe16c | groq: openai/gpt-oss-20b"
+        )
+        self.assertTrue(left_attr & curses.A_BOLD)
+        right = next(
+            text for (y, x), (text, _a) in screen.cells.items()
+            if y == 0 and x > len(left)
+        )
+        self.assertTrue(right.startswith("cwd: "))
+        self.assertTrue(right.endswith("…"))
+        self.assertEqual(screen.hlines[0], 1)
+
+        wide = _FakeWindow(cols=140)
+        wide_view = _view(wide)
+        wide_view.set_status(
+            session="e2fdad1fe16c", mode="manual", provider="groq",
+            model="openai/gpt-oss-20b", cwd="/data/data/com.termux/files/home/Dev/Yoke",
+            turnos=1, herramientas=6,
+        )
+        wide_view.render()
+        full = "".join(
+            text for (y, _x), (text, _a) in sorted(wide.cells.items()) if y == 0
+        )
+        self.assertIn("cwd: /data/data/com.termux/files/home/Dev/Yoke | turnos: 1", full)
+
+    def test_icons_toggle_env_and_encoding(self):
+        screen = _FakeWindow()
+        view = _view(screen)
+        self.assertTrue(view._icons_enabled())
+        view.live("> pedido")
+        view.live("  [RUN] bash: ls", "run")
+        view.live("respuesta", "response")
+        self.assertEqual(
+            view.transcript,
+            [
+                ("❯ pedido", ""),
+                ("▶ [RUN] bash: ls", "run"),
+                ("↳ respuesta", "response"),
+            ],
+        )
+        view.render()
+        self.assertEqual(screen.cells[(2, 1)][0], "❯ ")
+        self.assertEqual(screen.cells[(2, 1)][1], view._attr("info"))
+        self.assertEqual(screen.cells[(2, 3)][0], "pedido")
+        self.assertEqual(screen.cells[(2, 3)][1], view._attr("text"))
+
+        off = _view(_FakeWindow())
+        off.set_config(Config(show_icons=False))
+        off.live("> pedido")
+        off.live("  [RUN] bash: ls", "run")
+        off.live("respuesta", "response")
+        self.assertEqual(
+            off.transcript,
+            [("> pedido", ""), ("  [RUN] bash: ls", "run"), ("respuesta", "response")],
+        )
+        with mock.patch.dict("os.environ", {"YOKE_ICONS": "off"}):
+            env_off = _view(_FakeWindow())
+            env_off.set_config(Config(show_icons=True))
+            self.assertFalse(env_off.show_icons)
+        legacy = _FakeWindow()
+        legacy.encoding = "ascii"
+        with mock.patch.dict("os.environ", {"NO_COLOR": "1"}):
+            legacy_view = CursesView(legacy)
+        self.assertFalse(legacy_view._icons_enabled())
+
+    def test_status_icons_cover_all_markers_without_changing_them(self):
+        for token in ("run", "ok", "error", "warn", "cancel", "degraded", "info"):
+            self.assertTrue(status_icon(token), token)
+        self.assertEqual(status_icon("text"), "")
+        for tag in ("[RUN]", "[OK]", "[ERROR]", "[WARN]", "[CANCEL]", "[DEGRADADO]", "[INFO]"):
+            token = status_style(f"  {tag} detalle")
+            self.assertTrue(status_icon(token), tag)
 
 
 if __name__ == "__main__":

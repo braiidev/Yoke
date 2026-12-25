@@ -620,6 +620,18 @@ class MenusTest(unittest.TestCase):
         self.assertEqual(self.connection.timeout, 12.5)
         self.assertEqual(config.suggestions_limit, 5)  # '-' restaura default
 
+    def test_config_edits_show_icons_and_restores_default(self) -> None:
+        self.io.answers = [
+            "editar", "13", "off",
+            "editar", "13", "-",
+            "volver",
+        ]
+        dispatch(self.state, "config")
+        text = self.io.text()
+        self.assertIn("[OK] show_icons: off", text)
+        self.assertIs(self.store.get_config().show_icons, True)
+        self.assertIs(self.connection.config.show_icons, True)
+
     def test_model_cache_ttl_reuses_catalog_across_visits(self) -> None:
         config = self.store.get_config()
         config.models_cache_ttl = 60

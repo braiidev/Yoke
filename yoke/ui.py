@@ -44,6 +44,8 @@ from .ui_format import (
     action_for_title,
     apply_completion,
     cartel_decision,
+    ECHO_ICON,
+    RESPONSE_ICON,
     compact_hint,
     completions,
     focusable_indices,
@@ -60,6 +62,7 @@ from .ui_format import (
     row_marker,
     shortcut_answer,
     show_option_rows,
+    status_icon,
     status_style,
     suggestion_page,
     unnumbered,
@@ -239,6 +242,7 @@ class CursesView(MenuIO):
         self.theme = "classic"
         self._effective_theme = "classic"
         self.show_commands_in_z1 = False
+        self.show_icons = True
         self.transcript_max_lines = 0
         self.suggestions_limit = MAX_SUGGESTIONS
         if config is not None:
@@ -333,10 +337,21 @@ class CursesView(MenuIO):
         theme_changed = theme != self.theme
         self.theme = theme
         self.show_commands_in_z1 = bool(config.show_commands_in_z1)
+        self.show_icons = bool(config.show_icons)
+        # env gana sobre sqlite, igual que el resto de la configuración.
+        env_icons = os.environ.get("YOKE_ICONS", "").strip().lower()
+        if env_icons in ("off", "false", "no", "0"):
+            self.show_icons = False
+        elif env_icons in ("on", "true", "si", "sí", "1", "yes"):
+            self.show_icons = True
         self.transcript_max_lines = max(0, int(config.transcript_max_lines))
         self.suggestions_limit = max(3, min(8, int(config.suggestions_limit)))
         if theme_changed or not self._pairs:
             self._init_colors()
+
+    def _icons_enabled(self) -> bool:
+        """Solo se dibujan glifos si el toggle está on y la terminal es UTF-8."""
+        return self.show_icons and self._unicode
 
     def _cursor(self) -> str:
         return "▸" if self._unicode else ">"
@@ -593,27 +608,30 @@ class CursesView(MenuIO):
         z3_top = lines - 3
         z2_height, kind, payload = self._zone2_plan(cols, edit, matches or [])
         z2_top = z3_top - z2_height
-        # Separador Z1/Z2 en z2_top - 1; Zona 1 ocupa 3..z2_top - 2.
-        return 3, max(1, z2_top - 4), z2_top, z2_height, z3_top, kind, payload
+        # Z0 ocupa 1 fila + separador en 1; Zona 1 ocupa 2..z2_top - 2.
+        return 2, max(1, z2_top - 3), z2_top, z2_height, z3_top, kind, payload
 
     def _draw_status(self, cols: int) -> None:
         status = self.status
-        self._put(
-            0,
-            0,
-            (
-                f"Yoke v{__version__} | sesión: {status.get('session', '?')} | "
-                f"{status.get('provider', '?')}: {status.get('model', '?')}"
-            ),
-            self._attr("info", bold=True),
+        left = (
+            f"Yoke v{__version__} | sesión: {status.get('session', '?')} | "
+            f"{status.get('provider', '?')}: {status.get('model', '?')}"
         )
-        self._put(
-            1,
-            0,
-            f"cwd: {status.get('cwd', '?')} | turnos: {status.get('turnos', '0')}",
-            self._attr("info"),
+        right = (
+            f"cwd: {status.get('cwd', '?')} | turnos: {status.get('turnos', '0')}"
         )
-        self._hline(2)
+        self._put(0, 0, left, self._attr("info", bold=True))
+        gap = 2
+        avail = (cols - 1) - len(left) - gap
+        ellipsis = "…" if self._unicode else ">"
+        if avail >= 6:
+            shown = (
+                right if len(right) <= avail else right[: max(0, avail - 1)] + ellipsis
+            )
+            x = len(left) + max(gap, (cols - 1) - len(left) - len(shown))
+            if x < cols - 1:
+                self._put(0, x, shown, self._attr("info"))
+        self._hline(1)
 
     def _draw_transcript(self, top: int, height: int, cols: int) -> None:
         rows = self._transcript_rows(cols)
@@ -630,7 +648,13 @@ class CursesView(MenuIO):
             self._put(y, 0, " " * (cols - 1))
             if 0 <= row_idx < total:
                 text, style = rows[row_idx]
-                self._put(y, 1, text, self._attr(style))
+                prefix = f"{ECHO_ICON} "
+                if self._icons_enabled() and style in ("", "text") and text.startswith(prefix):
+                    # El `❯` del pedido va en `info`; el texto escrito sigue en `text`.
+                    self._put(y, 1, prefix, self._attr("info"))
+                    self._put(y, 1 + len(prefix), text[len(prefix):], self._attr(style))
+                else:
+                    self._put(y, 1, text, self._attr(style))
         # Indicador de posición de scroll (solo cuando hay contenido arriba).
         if offset > 0 and height > 0:
             indicator = f" ↑ {offset} línea{'s' if offset != 1 else ''} arriba · RePg/ReAv o Ctrl+B/F "
@@ -1308,6 +1332,14 @@ class CursesView(MenuIO):
         # Sin marcador se respeta el estilo de quien emite: `text` para el eco
         # del usuario, `response` (texto tenue sin color) para el modelo;
         # `[INFO]` solo lo agrega explícitamente una nota de Yoke.
+        if self._icons_enabled() and text:
+            icon = status_icon(marker)
+            if icon:
+                text = f"{icon} {text.lstrip()}"
+            elif style in ("", "text") and text.startswith("> "):
+                text = ECHO_ICON + text[1:]
+            elif style == "response" and text.strip():
+                text = f"{RESPONSE_ICON} {text.lstrip()}"
         self.transcript.append((text, style))
         self._scroll = 0
         if self._overlay is None:

@@ -294,6 +294,26 @@ def cartel_decision(key: object) -> str | None:
     return "cancel"
 
 
+# Iconos opcionales de Z1 (glifos BMP de uso universal en terminales UTF-8).
+# El `[TAG]` nunca cambia: el icono solo lo antecede cuando `show_icons` está on.
+STATUS_ICONS: dict[str, str] = {
+    "run": "▶",
+    "ok": "●",
+    "error": "■",
+    "warn": "▲",
+    "cancel": "⊘",
+    "degraded": "◆",
+    "info": "●",
+}
+ECHO_ICON = "❯"
+RESPONSE_ICON = "↳"
+
+
+def status_icon(token: str) -> str:
+    """Icono que antecede al `[TAG]` de un evento, o `''` si no tiene."""
+    return STATUS_ICONS.get(token, "")
+
+
 def status_style(text: str) -> str:
     """Estilo de una línea de la vista en vivo, por su marcador."""
     stripped = text.lstrip()

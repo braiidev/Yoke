@@ -43,6 +43,7 @@ CONFIG_EXTRA_DEFAULTS: dict[str, tuple[str, object]] = {
     "transcript_max_lines": ("INTEGER NOT NULL DEFAULT 0", 0),
     "suggestions_limit": ("INTEGER NOT NULL DEFAULT 5", 5),
     "show_commands_in_z1": ("INTEGER NOT NULL DEFAULT 0", False),
+    "show_icons": ("INTEGER NOT NULL DEFAULT 1", True),
 }
 
 # Contenido de arranque del catálogo: editable en sqlite, no código fijo.
@@ -191,6 +192,7 @@ class Config:
     transcript_max_lines: int = 0
     suggestions_limit: int = 5
     show_commands_in_z1: bool = False
+    show_icons: bool = True
 
 
 @dataclass

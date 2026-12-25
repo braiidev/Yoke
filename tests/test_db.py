@@ -126,6 +126,9 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.get_config().api_key, "otra")
         self.assertEqual(self.store.get_config().model, "otro")
         self.assertIsNone(self.store.get_config().reasoning_effort)
+        self.assertIs(self.store.get_config().show_icons, True)
+        self.store.save_config(Config(show_icons=False))
+        self.assertIs(self.store.get_config().show_icons, False)
 
     def test_execution_log_is_append_only_audit(self) -> None:
         self.store.log_execution(

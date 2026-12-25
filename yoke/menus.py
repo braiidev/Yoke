@@ -754,6 +754,7 @@ CONFIG_SETTINGS: tuple[tuple[str, str], ...] = (
     ("models_cache_ttl", "en caliente"),
     ("transcript_max_lines", "en caliente"),
     ("suggestions_limit", "en caliente"),
+    ("show_icons", "en caliente"),
 )
 def _config_display(name: str, value: object) -> str:
     if isinstance(value, bool):
@@ -790,7 +791,9 @@ def _parse_config_value(name: str, raw: str) -> tuple[object | None, str | None]
         if not path.is_dir():
             return None, "default_cwd debe ser un directorio existente."
         return str(path.resolve()), None
-    if name in ("show_commands_in_z1", "restore_last_session", "history_filter_secrets"):
+    if name in (
+        "show_commands_in_z1", "show_icons", "restore_last_session", "history_filter_secrets"
+    ):
         if value.lower() in ("on", "true", "si", "sí", "1", "yes"):
             return True, None
         if value.lower() in ("off", "false", "no", "0"):
