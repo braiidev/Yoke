@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -18,7 +19,7 @@ class StoreTest(unittest.TestCase):
         self.temp.cleanup()
 
     def test_three_tables_created(self) -> None:
-        with sqlite3.connect(self.path) as conn:
+        with closing(sqlite3.connect(self.path)) as conn:
             names = {
                 row[0]
                 for row in conn.execute(
@@ -74,11 +75,12 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.get_tool("bash").risk, Risk.EXEC)
 
     def test_catalog_edit_survives_new_store(self) -> None:
-        with sqlite3.connect(self.path) as conn:
+        with closing(sqlite3.connect(self.path)) as conn:
             conn.execute(
                 "UPDATE tools SET risk = ? WHERE nombre = ?",
                 (Risk.READ.value, "bash"),
             )
+            conn.commit()
         reopened = Store(self.path)
         self.assertEqual(reopened.get_tool("bash").risk, Risk.READ)
         self.assertEqual(len(reopened.active_tools()), 6)
@@ -118,7 +120,7 @@ class StoreTest(unittest.TestCase):
             )
         )
         self.store.save_config(Config(api_key="otra", model="otro"))
-        with sqlite3.connect(self.path) as conn:
+        with closing(sqlite3.connect(self.path)) as conn:
             count = conn.execute("SELECT COUNT(*) FROM config").fetchone()[0]
         self.assertEqual(count, 1)
         self.assertEqual(self.store.get_config().api_key, "otra")
@@ -172,7 +174,7 @@ class StoreTest(unittest.TestCase):
         store = Store(path)
         self.assertIsNone(store.get_config().provider)
         self.assertEqual(store.providers(), [])
-        with sqlite3.connect(path) as migrated:
+        with closing(sqlite3.connect(path)) as migrated:
             names = {
                 row[0]
                 for row in migrated.execute(

@@ -32,7 +32,10 @@ def fetch_models(
             if isinstance(entry, dict) and entry.get("id")
         ]
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", "replace")[:500]
+        try:
+            body = exc.read().decode("utf-8", "replace")[:500]
+        finally:
+            exc.close()
         raise ModelError(f"HTTP {exc.code}: {body}") from exc
     except Exception as exc:  # red, timeout, JSON, shape inválido
         raise ModelError(str(exc)) from exc

@@ -144,14 +144,19 @@ class OpenAIClientTest(unittest.TestCase):
         self.assertEqual(captured["headers"].get("Authorization"), "Bearer secret")
 
     def test_fetch_models_raises_model_error(self) -> None:
-        with mock.patch(
-            "urllib.request.urlopen",
-            side_effect=urllib.error.HTTPError(
-                "https://api.example/v1/models", 401, "Unauthorized", {}, None
-            ),
-        ):
-            with self.assertRaises(ModelError):
-                fetch_models("https://api.example/v1", "bad")
+        error = urllib.error.HTTPError(
+            "https://api.example/v1/models",
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(b"Unauthorized"),
+        )
+        try:
+            with mock.patch("urllib.request.urlopen", side_effect=error):
+                with self.assertRaises(ModelError):
+                    fetch_models("https://api.example/v1", "bad")
+        finally:
+            error.close()
 
 
 if __name__ == "__main__":
