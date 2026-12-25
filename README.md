@@ -56,7 +56,7 @@ Zona 3 · Prompt fijo: rotulado + ayuda (nunca se reutiliza para elegir)
   de selección actual, sin duplicarlas en una fila horizontal. Al pie hay una
   sola barra de acciones contextual (`[ volver ]`, `[agregar]  [ volver ]`,
   `[ver] [editar] [eliminar]  [ volver ]`, `[ Nueva ]  [ volver ]`,
-  `[ver detalle] (del seleccionado) [buscar]  [ volver ]`). `Enter` sobre una
+  `[ver detalle] [buscar]  [ volver ]`). `Enter` sobre una
   fila la selecciona y cambia la barra; `↑↓` va de la última fila a la barra y
   `↑` vuelve a la lista; `←→` recorre los botones de la barra. El scroll sigue
   a `▸` y no se reinicia al abrir cada prompt; `RePg/ReAv` desplazan un panel

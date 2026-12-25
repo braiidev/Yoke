@@ -39,6 +39,28 @@ def _status(state: ShellState) -> dict[str, str]:
     }
 
 
+def _render_session_history(session: Session, view) -> None:
+    """Restaura el historial visible de una sesión en la transcripción (Z1)."""
+    if not session.turnos:
+        return
+    emit(view, f"[sesión restaurada: {len(session.turnos)} turnos]", "muted")
+    for turno in session.turnos:
+        emit(view, f"> {turno.peticion}", "")
+        for accion in turno.acciones:
+            from .loop import format_action, format_result
+            emit(view, f"[RUN] {format_action(accion.tool, accion.arguments)}", "run")
+            if accion.estado == "ok":
+                emit(view, f"[OK] {format_result(accion)}", "ok")
+            elif accion.estado == "rechazado":
+                emit(view, f"[CANCEL] {format_action(accion.tool, accion.arguments)}", "cancel")
+            else:
+                emit(view, f"[ERROR] {format_result(accion)}", "error")
+        if turno.degradacion:
+            emit(view, f"[DEGRADADO] {turno.degradacion}", "degraded")
+        if turno.resultado:
+            emit(view, turno.resultado, "")
+
+
 def _banner(
     session: Session,
     registry: Registry,
@@ -59,6 +81,7 @@ def _banner(
         )
     lines.append("escribí /help para comandos; /quit para salir.\n")
     view.banner(lines)
+    _render_session_history(session, view)
 
 
 def _process_line(
@@ -144,6 +167,29 @@ def _repl(state: ShellState, live_client: LiveClient) -> str:
             return "too_small"
 
 
+
+def _last_session_for_cwd(cwd: str) -> Path | None:
+    """Última sesión guardada para este cwd; None si no hay (o cwd distinto)."""
+    directory = default_session_dir()
+    if not directory.exists():
+        return None
+    target = str(Path(cwd).resolve())
+    candidates: list[tuple[float, Path]] = []
+    for path in directory.glob("*.json"):
+        try:
+            data = __import__("json").loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("cwd") == target:
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            candidates.append((mtime, path))
+    if not candidates:
+        return None
+    candidates.sort(reverse=True)
+    return candidates[0][1]
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="yoke")
     parser.add_argument("--session", type=Path, help="Archivo JSON de sesión.")
@@ -158,11 +204,17 @@ def main(argv: list[str] | None = None) -> int:
         session = Session.load(args.session)
         session_path = args.session
     else:
-        session = Session.new(args.cwd, args.mode)
-        session_path = args.session or (
-            default_session_dir() / f"{session.id}.json"
-        )
-        session.save(session_path)
+        session_path = args.session
+        if session_path is None:
+            session_path = _last_session_for_cwd(args.cwd)
+        if session_path and session_path.exists():
+            session = Session.load(session_path)
+        else:
+            session = Session.new(args.cwd, args.mode)
+            session_path = session_path or (
+                default_session_dir() / f"{session.id}.json"
+            )
+            session.save(session_path)
 
     store = Store()
     registry = Registry(store)

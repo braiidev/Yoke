@@ -34,6 +34,9 @@ _DEGRADADO_RE = re.compile(r"^\s*\[DEGRADADO\]")
 _PICK_RE = re.compile(r"^\s*(nombre o número|número o id)")
 
 MAX_SUGGESTIONS = 5
+# Submenús que giran alrededor de una entidad seleccionable: sus verbos van en
+# la barra de acciones, no como filas verticales (inclusive con lista vacía).
+ENTITY_MENUS = frozenset({"/provider", "/model", "/session", "/tools", "/discover"})
 SHORTCUTS = (
     ("Zonas", "Status · Z1 transcripción · Z2 dinámica (lista/barra/popup/modal) · Z3 prompt"),
     ("Global", "Esc cancela/vuelve · Enter confirma/envía · ↑↓ navega · sin números"),
@@ -54,14 +57,35 @@ def prompt_role(prompt: str, menu: bool = False) -> str:
     return "field" if prompt.strip() != ">" else "prompt"
 
 
-def prompt_label(role: str, unicode_ok: bool = True) -> str:
+def prompt_label(role: str, unicode_ok: bool = True, prompt: str = "") -> str:
     """Rotulación de Zona 3 según el rol activo."""
     if role == "menu":
-        return "opción ▸ " if unicode_ok else "opcion > "
+        return "seleccioná ▸ " if unicode_ok else "selecciona > "
     if role == "pick":
         return "número: " if unicode_ok else "numero: "
     if role == "field":
-        return "texto: "
+        p = prompt.lower()
+        if "buscar" in p:
+            return "buscar: "
+        if "nombre" in p:
+            return "nombre: "
+        if "descrip" in p:
+            return "descripción: " if unicode_ok else "descripcion: "
+        if "base_url" in p or "url" in p:
+            return "url: "
+        if "api_key" in p or "key" in p:
+            return "api_key: "
+        if "modelo" in p or "model" in p or "id" in p:
+            return "modelo: "
+        if "effort" in p:
+            return "effort: "
+        if "path" in p or "ruta" in p:
+            return "ruta: "
+        if "command" in p or "comando" in p:
+            return "comando: "
+        if "número" in p or "numero" in p:
+            return "número: " if unicode_ok else "numero: "
+        return "valor: "
     return "> "
 
 
@@ -69,8 +93,8 @@ def prompt_hint(role: str, unicode_ok: bool = True) -> str:
     """Línea de ayuda fija de Zona 3."""
     hints = {
         "prompt": "↑↓ historial · Tab completa /comandos · ? atajos · Ctrl+D sale",
-        "menu": "↑↓ filas y barra · ←→ botones · Enter elige · c/e/D · ? atajos · Esc volver",
-        "pick": "↑↓ fila · Enter confirma · Esc cancela",
+        "menu": "↑↓ filas y barra · ←→ botones · Enter elige · c/e/D · ? atajos · Esc volver (sin escribir)",
+        "pick": "↑↓ fila · Enter confirma · Esc cancela (sin escribir)",
         "field": "Enter confirma · Esc cancela · Ctrl+U limpia",
     }
     text = hints[role]
@@ -159,12 +183,24 @@ def _line_key(line: str) -> str:
     return unnumbered(line).lstrip().lstrip("*").strip()
 
 
+def show_option_rows(
+    title: str, options: list[tuple[int, str, bool]], items: list[tuple[str, str, bool]],
+    results: list[str],
+) -> bool:
+    """Las opciones `[ n ]` solo son filas en elecciones de valor o paneles.
+
+    En submenús de entidad (`/provider`, `/model`, …) los verbos viven en la
+    barra de acciones, al igual que en `/session` y `/tools`.
+    """
+    return bool(options) and not items and not results and title not in ENTITY_MENUS
+
+
 def focusable_indices(panel: list[str]) -> list[int]:
     """Índices de las filas navegables de Zona 2, en orden de pantalla."""
     items = list_options(panel)
     options = menu_options(panel)
     results = [line for line in panel if _RESULT_RE.match(line)]
-    show_options = bool(options) and not items and not results
+    show_options = show_option_rows(panel_title(panel), options, items, results)
     indices: list[int] = []
     for index, line in enumerate(panel):
         if _BACK_RE.match(line) or _TITLE_RE.match(line):
@@ -478,6 +514,9 @@ class CursesView(MenuIO):
         self._help_scroll = 0
         self._prev_title = ""
         self._role = "prompt"
+        self._subaction: str | None = None
+        self._command: str | None = None
+        self._context_hint: str | None = None
         self._panel_hidden = False
         self._should_follow = False
         self.status: dict[str, str] = {}
@@ -559,19 +598,33 @@ class CursesView(MenuIO):
     ) -> list[tuple[str, str, str]]:
         """Única barra de acciones al pie: `(etiqueta, comando, nota)` sin números."""
         labels = {label.lower() for _, label, _ in options}
+        # options son (número, etiqueta, marcada): el comando es la etiqueta.
+        def _opt_cmd(wanted: set[str]) -> str | None:
+            for _, label, _ in options:
+                if label.lower() in wanted:
+                    return label.lower()
+            return None
+
         if title == "/discover":
             return [
-                ("ver detalle", "__detail__", "(del seleccionado)"),
+                ("ver detalle", "__detail__", ""),
                 ("buscar", "buscar", ""),
                 ("volver", "volver", ""),
             ]
         if items and self._selected_marker is not None:
             actions: list[tuple[str, str, str]] = []
-            if "seleccionar" in labels or title == "/session":
-                if title == "/session":
-                    actions.append(("Abrir", "abrir", ""))
-                else:
-                    actions.append(("ver", "seleccionar", ""))
+            if title == "/session":
+                actions.append(("Abrir", "abrir", ""))
+                actions.append(("Nueva", "__new__", ""))
+            elif title == "/tools":
+                actions.append(("ver", "seleccionar", ""))
+            elif "seleccionar" in labels:
+                actions.append(("seleccionar", "seleccionar", ""))
+            for label in ("agregar", "crear", "ingresar"):
+                cmd = _opt_cmd({label})
+                if cmd:
+                    actions.append((label, cmd, ""))
+                    break
             for label in ("editar", "eliminar"):
                 if label in labels:
                     name = label.capitalize() if title == "/session" else label
@@ -580,10 +633,19 @@ class CursesView(MenuIO):
         if items:
             if title == "/session":
                 return [("Nueva", "__new__", ""), ("volver", "volver", "")]
-            for candidate in ("agregar", "crear"):
-                if candidate in labels:
-                    return [(candidate, candidate, ""), ("volver", "volver", "")]
+            for candidate in ("agregar", "crear", "ingresar"):
+                cmd = _opt_cmd({candidate})
+                if cmd:
+                    return [(cmd, cmd, ""), ("volver", "volver", "")]
+            if "seleccionar" in labels:
+                return [("seleccionar", "seleccionar", ""), ("volver", "volver", "")]
             return [("volver", "volver", "")]
+        if title in ENTITY_MENUS:
+            # Sin filas que seleccionar: solo verbos que no requieren una entidad.
+            for candidate in ("agregar", "crear", "ingresar"):
+                cmd = _opt_cmd({candidate})
+                if cmd:
+                    return [(cmd, cmd, ""), ("volver", "volver", "")]
         return [("volver", "volver", "")]
 
     def _panel_rows(self, cols: int) -> tuple[list[tuple[str, str, bool]], list[tuple[str, str, str]]]:
@@ -597,7 +659,9 @@ class CursesView(MenuIO):
         focus_order = {
             raw_index: order for order, raw_index in enumerate(focusable_indices(self.panel))
         }
-        show_options = bool(options) and not items and not any(_RESULT_RE.match(l) for l in self.panel)
+        show_options = show_option_rows(
+            title, options, items, [line for line in self.panel if _RESULT_RE.match(line)]
+        )
         rows: list[tuple[str, str, bool]] = []
         for raw_index, line in enumerate(self.panel):
             if _BACK_RE.match(line) or _TITLE_RE.match(line):
@@ -768,12 +832,17 @@ class CursesView(MenuIO):
         rows = self._transcript_rows(cols)
         max_scroll = max(0, len(rows) - height)
         offset = max(0, min(self._scroll, max_scroll))
-        start = len(rows) - height - offset
-        visible = rows[max(0, start) : max(0, start) + height]
-        for index, (text, style) in enumerate(visible):
-            y = top + index
-            if y < top + height:
-                self._put(y, 0, " " * (cols - 1))
+        total = len(rows)
+        if total <= height:
+            start = 0
+        else:
+            start = total - height - offset
+        for i in range(height):
+            y = top + i
+            row_idx = start + i
+            self._put(y, 0, " " * (cols - 1))
+            if 0 <= row_idx < total:
+                text, style = rows[row_idx]
                 self._put(y, 1, text, self._attr(style))
 
     def _draw_prompt(
@@ -782,17 +851,51 @@ class CursesView(MenuIO):
     ) -> None:
         """Zona 3: siempre prompt rotulado + ayuda, en las últimas dos filas."""
         role = "menu" if in_menu else self._role
-        label = prompt_label(role, self._unicode)
+        prompt_text = getattr(self, "_current_prompt", "")
+        label = prompt_label(role, self._unicode, prompt_text)
+        self._put(lines - 2, 0, " " * (cols - 1))
         self._put(lines - 2, 0, label + (edit.buffer if edit else ""), self._attr(""))
         if matches and edit and edit.buffer.startswith("/"):
             hint = "↑↓/RePg elegir · Enter enviar · Tab completar · Esc cerrar"
-        elif role == "menu":
-            hint = prompt_hint("menu", self._unicode)
-            if hidden:
-                hint += f" · RePg/ReAv panel ({hidden} filas)"
         else:
-            hint = prompt_hint(role, self._unicode)
+            hint = self._context_hint or prompt_hint(role, self._unicode)
+            if role == "menu" and hidden:
+                hint += f" · RePg/ReAv panel ({hidden} filas)"
+            elif role != "menu":
+                hint += " · RePg/ReAv historial"
+        self._put(lines - 1, 0, " " * (cols - 1))
         self._put(lines - 1, 0, self._hint(hint), self._attr("muted"))
+
+    def _contextual_hint(self, prompt: str, menu: bool, title: str) -> str:
+        """Ayuda de la última línea de Z3: acción/modo + texto real del prompt.
+
+        En campos y picks muestra qué pide `menus.py` en vez de un `texto:`
+        genérico; en menús agrega el título del submenú activo. El prompt
+        principal conserva su ayuda fija.
+        """
+        role = "menu" if menu else self._role
+        if role == "prompt":
+            return prompt_hint("prompt", self._unicode)
+        mode = " · ".join(part for part in (title, self._subaction) if part)
+        desc = " ".join(prompt.strip().split())
+        if role == "menu":
+            base = prompt_hint("menu", self._unicode)
+            return f"{mode} · {base}" if mode else base
+        arrows = "↑↓ fila" if self._unicode else "arriba/abajo fila"
+        if role == "pick":
+            return (
+                f"{mode} · {desc} · {arrows} · Enter confirma · Esc cancela"
+                if mode
+                else f"{desc} · {arrows} · Enter confirma · Esc cancela"
+            )
+        if "texto a buscar" in prompt:
+            enter = "Enter envía"
+        elif "effort" in prompt:
+            enter = "Enter mantiene"
+        else:
+            enter = "Enter confirma"
+        head = f"{mode} · {desc}" if mode else desc
+        return f"{head} · {enter} · Esc cancela · Ctrl+U limpia"
 
     def _draw_zone2(
         self, z2_top: int, cols: int, kind: str, payload: object, hidden: int = 0
@@ -843,6 +946,7 @@ class CursesView(MenuIO):
         self._stdscr.erase()
         self._draw_status(cols)
         self._draw_transcript(z1_top, z1_height, cols)
+        self._put(z2_top - 1, 0, " " * (cols - 1))
         if z2_height:
             self._hline(z2_top - 1)
             self._draw_zone2(z2_top, cols, kind, payload, hidden)
@@ -956,17 +1060,21 @@ class CursesView(MenuIO):
             return None
         if command in ("seleccionar", "editar", "abrir"):
             self._preselect = self._selected_marker
+        self._subaction = _label.lower()
         return self._submit(command, history)
 
     def _prompt_loop(self, prompt: str, menu: bool, history: list[str]) -> str:
         edit = _LineEdit()
+        self._current_prompt = prompt
         options = menu_options(self.panel) if menu else []
         pick = is_pick_prompt(prompt)
         items = list_options(self.panel) if (menu and options) or pick else []
         title = panel_title(self.panel)
         labels = [label.lower() for _, label, _ in options]
         focus_indices = focusable_indices(self.panel) if menu else []
-        show_options = bool(options) and not items and not any(_RESULT_RE.match(l) for l in self.panel)
+        show_options = show_option_rows(
+            title, options, items, [line for line in self.panel if _RESULT_RE.match(line)]
+        )
         nav_keys = self._nav_keys()
         marked = next(
             (
@@ -976,10 +1084,9 @@ class CursesView(MenuIO):
             0,
         )
         self._list_cursor = marked
-        self._in_bar = menu and title == "/discover"
-        self._bar_cursor = (
-            len(self._contextual_actions(title, options, items)) - 1 if self._in_bar else 0
-        )
+        actions = self._contextual_actions(title, options, items) if menu else []
+        self._in_bar = menu and (title == "/discover" or not focus_indices)
+        self._bar_cursor = len(actions) - 1 if title == "/discover" else 0
         self._role = prompt_role(prompt, menu)
         self._panel_hidden = self._role == "field"  # carga de texto: Z2 se achica
         while True:
@@ -991,6 +1098,9 @@ class CursesView(MenuIO):
             if matches:
                 self._suggest_cursor = max(0, min(self._suggest_cursor, len(matches) - 1))
             actions = self._contextual_actions(title, options, items) if menu else []
+            self._context_hint = self._contextual_hint(
+                prompt, menu, title or self._prev_title or self._command
+            )
             self.render(edit, matches, in_menu=menu)
             key = self._read_key()
             if curses is not None and key == curses.KEY_RESIZE:
@@ -1099,6 +1209,7 @@ class CursesView(MenuIO):
                     if shortcut is not None:
                         answer, marker = shortcut
                         self._preselect = marker
+                        self._subaction = answer
                         return self._submit(answer, history)
                 if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER):
                     if self._in_bar:
@@ -1109,9 +1220,23 @@ class CursesView(MenuIO):
                     if self._list_cursor < len(focus_indices):
                         line = self.panel[focus_indices[self._list_cursor]]
                         if show_options and _OPTION_RE.match(line):
-                            return self._submit(options[self._list_cursor][1].lower(), history)
+                            answer = options[self._list_cursor][1].lower()
+                            self._subaction = answer
+                            return self._submit(answer, history)
                         if current_item:
                             self._selected_marker = current_item[0]
+                            # v0.20: mover foco a la barra de acciones (primer botón).
+                            # En elecciones de valor (/effort,/mode) no hay filas de lista
+                            # navegables con este flujo; /discover salta a ver detalle.
+                            if actions:
+                                self._in_bar = True
+                                self._bar_cursor = 0
+                            # Para /model, seleccionar aplica directo (evita pasos extra).
+                            if title == "/model" and actions and actions[0][1] == "seleccionar":
+                                answer = self._exec_action(actions[0], history)
+                                if answer is None:
+                                    continue
+                                return answer
                             continue  # Enter sobre una fila: selecciona y cambia la barra
                         if title == "/discover" and _RESULT_RE.match(line):
                             self._detail_marker = line
@@ -1140,9 +1265,24 @@ class CursesView(MenuIO):
                 self._help_open = True
                 self._help_scroll = 0
                 continue
+            # RePg/ReAv en prompt/campo (sin sugerencias): desplaza transcripción Z1.
+            if (
+                not menu
+                and not matches
+                and curses is not None
+                and key in (curses.KEY_PPAGE, curses.KEY_NPAGE)
+            ):
+                lines, cols = self._stdscr.getmaxyx()
+                _, _, _, z2_height, _, _, _ = self._layout(edit, matches)
+                z1_height = max(1, (lines - 3 - z2_height) - 4)
+                max_scroll = max(0, len(self._transcript_rows(cols)) - z1_height)
+                page = max(1, z1_height - 1)
+                delta = page if key == curses.KEY_PPAGE else -page
+                self._scroll = max(0, min(max_scroll, self._scroll + delta))
+                continue
             if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER):
                 if edit.buffer.strip():
-                    label = None if menu else prompt_label(self._role, self._unicode)
+                    label = None if menu else prompt_label(self._role, self._unicode, prompt)
                     return self._submit(edit.buffer, history, label)
                 return "" if not menu else "volver"
             if key == "\x1b":
@@ -1158,6 +1298,9 @@ class CursesView(MenuIO):
                 continue
             if key == "\x04" and not edit.buffer:
                 raise EOFError
+            # En menú/pick no se permite escribir: se fuerza usar la lista.
+            if self._role in ("menu", "pick"):
+                continue
             if edit_key(key, edit, history):
                 edit.completion_base = ""
                 self._completion_step = 0
@@ -1174,7 +1317,9 @@ class CursesView(MenuIO):
 
     def out(self, text: str = "") -> None:
         self._panel_hidden = False
-        title = panel_title([text])
+        # `menus.py` emite bloques multilínea (p.ej. HELP): cada línea es una fila.
+        parts = text.split("\n") if "\n" in text else [text]
+        title = panel_title(parts)
         if title:
             # Solo se conservan resultados de /discover y filas del mismo submenú,
             # sin arrastrar listas de otros menús ni repetir las que ya se reimprimen.
@@ -1189,8 +1334,9 @@ class CursesView(MenuIO):
                         if key not in seen:
                             seen.add(key)
                             carried.append(line)
-            self.panel = [text] + carried
+            self.panel = parts + carried
             self._prev_title = title
+            self._subaction = None
             self._selected_marker = (
                 self._panel_marker if title == "/tools" and self._panel_marker else None
             )
@@ -1203,13 +1349,14 @@ class CursesView(MenuIO):
             self._suggest_cursor = 0
             self._should_follow = True
         else:
-            if text and (_LIST_RE.match(text) or _PROVIDER_RE.match(text) or _RESULT_RE.match(text)):
-                key = _line_key(text)
-                for index, old in enumerate(self.panel):
-                    if not _TITLE_RE.match(old) and _line_key(old) == key:
-                        self.panel.pop(index)
-                        break
-            self.panel.append(text)
+            for part in parts:
+                if part and (_LIST_RE.match(part) or _PROVIDER_RE.match(part) or _RESULT_RE.match(part)):
+                    key = _line_key(part)
+                    for index, old in enumerate(self.panel):
+                        if not _TITLE_RE.match(old) and _line_key(old) == key:
+                            self.panel.pop(index)
+                            break
+                self.panel.append(part)
             if "[OK]" in text:
                 self._last_ok = text.strip()
                 self._arm_close_after()  # acción completada: cerrar al volver al menú
@@ -1241,18 +1388,21 @@ class CursesView(MenuIO):
         if "texto a buscar" in prompt:
             # `/discover` pide una consulta nueva: Zona 2 se achica a 0 filas.
             self.panel = []
-            self._prev_title = ""
             self._panel_scroll = 0
         menu = is_menu_prompt(prompt)
         return self._prompt_loop(prompt, menu, self._ask_history)
 
     def read_line(self, prompt: str = "> ") -> str:
+        self._command = None
         if self._pending_command is not None:
             command = self._pending_command
             self._pending_command = None
+            self._command = command.split()[0] if command.startswith("/") else None
             return self._submit(command, self.history, prompt_label("prompt", self._unicode))
         self.panel = []
         self._prev_title = ""
+        self._subaction = None
+        self._context_hint = None
         self._close_after = None
         self._last_ok = None
         self._panel_scroll = 0
@@ -1260,7 +1410,9 @@ class CursesView(MenuIO):
         self._suggest_cursor = 0
         self._suggest_dismissed = False
         self._role = "prompt"
-        return self._prompt_loop(prompt, False, self.history)
+        line = self._prompt_loop(prompt, False, self.history)
+        self._command = line.split()[0] if line.startswith("/") else None
+        return line
 
     def live(self, text: str = "", style: str = "") -> None:
         if not style:

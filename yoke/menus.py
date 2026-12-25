@@ -558,41 +558,39 @@ def _delete_provider(state: ShellState, providers: list[Provider]) -> None:
 def menu_model(state: ShellState) -> None:
     conn = state.connection
     while True:
-        _line(state)
-        _line(state, "  -- /model --")
-        _line(state, f"  provider: {conn.provider or '(config directa)'}  {conn.base_url}")
-        _line(state, f"  current: * {conn.model or '(sin modelo)'}")
+        lines = [
+            f"  provider: {conn.provider or '(config directa)'}  {conn.base_url}",
+            f"  current: * {conn.model or '(sin modelo)'}",
+        ]
         try:
             models = state.models_fn(conn.base_url, conn.api_key, conn.timeout)
         except ModelError as exc:
-            _line(state, f"  No se pudieron listar modelos: {exc}")
+            lines.append(f"  No se pudieron listar modelos: {exc}")
             models = []
         if models:
-            _line(state)
             for index, model_id in enumerate(models, 1):
                 mark = "*" if model_id == conn.model else " "
-                _line(state, f"  {mark} [{index}] {model_id}")
-            choice = _menu(
-                state, "/model", [("seleccionar", "seleccionar")]
-            )
-            if choice == "seleccionar":
-                selected = _pick(
-                    state, "  número o id del modelo (vacío para volver): ", models
-                )
-                if selected:
-                    set_model(state.store, conn, state.session, selected)
-                    _line(state, f"  [OK] modelo: {selected}")
+                lines.append(f"  {mark} [{index}] {model_id}")
+            options = [("seleccionar", "seleccionar")]
         else:
-            choice = _menu(
-                state, "/model", [("ingresar", "ingresar manualmente")]
-            )
-            if choice == "ingresar":
-                selected = _ask(state, "  id del modelo (vacío para cancelar): ")
-                if selected:
-                    set_model(state.store, conn, state.session, selected)
-                    _line(state, f"  [OK] modelo: {selected}")
+            options = [("ingresar", "ingresar manualmente")]
+        choice = _menu(state, "/model", options, lines)
         if choice is None:
             return
+        if choice == "seleccionar":
+            selected = _pick(
+                state, "  número o id del modelo (vacío para volver): ", models
+            )
+            if selected:
+                set_model(state.store, conn, state.session, selected)
+                _line(state, f"  [OK] modelo: {selected}")
+                return
+        elif choice == "ingresar":
+            selected = _ask(state, "  id del modelo (vacío para cancelar): ")
+            if selected:
+                set_model(state.store, conn, state.session, selected)
+                _line(state, f"  [OK] modelo: {selected}")
+                return
 
 
 def menu_session(state: ShellState) -> None:

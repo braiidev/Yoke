@@ -122,7 +122,7 @@ cwd: /data/data/com.termux/files/home/Dev/Yoke | turnos: 0 | herramientas: 7
    -- /discover --
    - weather: Ver estado der clima en mi ciudaudad actualmente.
 
-   [ver detalle] (del seleccionado) [buscar]  [▸volver]
+   [ver detalle] [buscar]  [▸volver]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 opción ▸
 ↑↓ filas y [ volver ] · ←→ botones · Tab lista/botones · c/e/D · ? atajos · esc volver

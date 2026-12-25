@@ -305,13 +305,15 @@ class ViewsTest(unittest.TestCase):
         self.assertIn("▸   - write", _drawn(screen))
 
     def test_enter_on_row_selects_and_switches_to_contextual_actions(self):
-        screen = _FakeWindow(keys=["\n", curses.KEY_RIGHT, "\n"])
+        # v0.20: Enter en fila selecciona y mueve foco al primer botón de la barra.
+        # v0.21: agregar/crear/ingresar/Nueva siguen visibles con fila seleccionada.
+        screen = _FakeWindow(keys=["\n", "\n"])
         view = _view(screen)
         _tools_panel(view)
         self.assertEqual(view.ask("  > "), "seleccionar")
         self.assertEqual(view._preselect, "1")
         drawn = _drawn(screen)
-        self.assertIn("[▸ver] [editar] [eliminar]  [ volver ]", drawn)
+        self.assertIn("[▸ver] [agregar] [editar] [eliminar]  [ volver ]", drawn)
         self.assertNotIn("[1 seleccionar]", drawn)
         self.assertNotIn("[1] read", drawn)
         self.assertEqual(drawn.count("- read [read]"), 1)
@@ -408,7 +410,7 @@ class ViewsTest(unittest.TestCase):
         first = next(line for line in drawn.splitlines() if "x" * 69 in line)
         self.assertEqual(first, "▸   - " + "x" * 69 + "…")
         self.assertIn("[ volver ]", drawn)
-        self.assertEqual(screen.cells[(22, 0)][0], "opción ▸ ")
+        self.assertEqual(screen.cells[(22, 0)][0], "seleccioná ▸ ")
         self.assertTrue(screen.cells[(23, 0)][0].startswith("↑↓ filas y barra"))
 
     def test_panel_page_keys_scroll_long_panels(self):
@@ -534,8 +536,9 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(prompt_role("  nombre o número a editar (vacío para volver): "), "pick")
         self.assertEqual(prompt_role("  nombre (vacío para cancelar): "), "field")
         self.assertEqual(prompt_label("prompt"), "> ")
-        self.assertEqual(prompt_label("menu"), "opción ▸ ")
-        self.assertEqual(prompt_label("field"), "texto: ")
+        self.assertEqual(prompt_label("menu"), "seleccioná ▸ ")
+        self.assertEqual(prompt_label("field", prompt="  texto a buscar (vacío para volver): "), "buscar: ")
+        self.assertEqual(prompt_label("field", prompt="  nombre (vacío para cancelar): "), "nombre: ")
         self.assertEqual(prompt_label("pick"), "número: ")
         self.assertIn("↑↓ filas y barra", prompt_hint("menu"))
         self.assertNotIn("1-9", prompt_hint("menu"))
@@ -545,7 +548,7 @@ class ViewsTest(unittest.TestCase):
         view = _view(screen)
         _effort_panel(view)
         self.assertEqual(view.ask("  > "), "medium")
-        self.assertEqual(screen.cells[(22, 0)][0], "opción ▸ ")
+        self.assertEqual(screen.cells[(22, 0)][0], "seleccioná ▸ ")
         self.assertNotIn("> 2", "\n".join(t for t, _ in view.transcript))
 
         screen = _FakeWindow(keys=["c", "x", "\n"])
@@ -555,7 +558,8 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(view.ask("  nombre (vacío para cancelar): "), "x")
         transcript = "\n".join(t for t, _ in view.transcript)
         self.assertNotIn("> agregar", transcript)
-        self.assertIn("texto: x", transcript)
+        # etiqueta contextual según el prompt real (nombre, no "texto")
+        self.assertIn("nombre: x", transcript)
         screen.keys = ["D", "\x1b", "\x1b"]
         self.assertEqual(view.ask("  > "), "volver")  # canceló el cartel
         self.assertNotIn("> eliminar", "\n".join(t for t, _ in view.transcript))
@@ -639,7 +643,9 @@ class ViewsTest(unittest.TestCase):
         drawn = _drawn(screen)
         self.assertIn("- git: Estado", drawn)
         self.assertIn("- read: Lee", drawn)
-        self.assertIn("[ver detalle] (del seleccionado)", drawn)
+        # v0.21: "(del seleccionado)" era pista de dev, no texto de UI.
+        self.assertIn("[ver detalle]", drawn)
+        self.assertNotIn("(del seleccionado)", drawn)
         self.assertIn("[▸ volver ]", drawn)
         self.assertNotIn("[ 1 ] buscar", drawn)
         self.assertEqual(view.ask("  > "), "buscar")
@@ -684,7 +690,8 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(view.ask("  > "), "volver")
         self.assertEqual(view.read_line("> "), "/new")
 
-        screen = _FakeWindow(keys=["\n", curses.KEY_RIGHT, "\n"])
+        # v0.20: Enter en fila selecciona y mueve foco al primer botón; Enter ejecuta.
+        screen = _FakeWindow(keys=["\n", "\n"])
         view = _view(screen)
         view.out("  -- /session --")
         view.out("  sesiones:")
@@ -695,7 +702,8 @@ class ViewsTest(unittest.TestCase):
         view.out("  [ volver ]")
         self.assertEqual(view.ask("  > "), "abrir")
         self.assertEqual(view._preselect, "1")
-        self.assertIn("[▸Abrir] [Eliminar]  [ volver ]", _drawn(screen))
+        # v0.21: Nueva sigue disponible aunque haya fila seleccionada.
+        self.assertIn("[▸Abrir] [ Nueva ] [Eliminar]  [ volver ]", _drawn(screen))
 
     def test_help_cartel_and_overlay_are_drawn_inside_zona2(self):
         screen = _FakeWindow(keys=["?", "x"])
