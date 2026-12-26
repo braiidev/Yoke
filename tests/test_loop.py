@@ -50,6 +50,20 @@ class ScriptedClient:
         return str(outcome)
 
 
+class RecordingView:
+    """Vista mínima para comprobar las etapas de espera emitidas por loop."""
+
+    def __init__(self) -> None:
+        self.waiting_calls: list[str | None] = []
+        self.live_lines: list[tuple[str, str]] = []
+
+    def waiting(self, text: str | None = None) -> None:
+        self.waiting_calls.append(text)
+
+    def live(self, text: str = "", style: str = "") -> None:
+        self.live_lines.append((text, style))
+
+
 def plan(*requests: dict) -> str:
     return json.dumps({"requests": list(requests)}, ensure_ascii=False)
 
@@ -645,6 +659,106 @@ class YokeLoopTest(unittest.TestCase):
         sleep.assert_not_called()
         self.assertEqual(len(client.calls), 1)
         self.assertIn("HTTP 401", str(ctx.exception))
+
+    def test_waiting_stages_follow_selector_tool_and_humanizer(self) -> None:
+        client = FakeClient(
+            plan(tool_req("leé a.txt", "read", path="a.txt")),
+            "El archivo dice hola y mundo.",
+        )
+        view = RecordingView()
+        run_turn(
+            self.session, self.registry, ScriptedGate([True]), client,
+            "Leé a.txt", store=self.store, view=view,
+        )
+        self.assertEqual(
+            view.waiting_calls,
+            ["Pensando", None, "Trabajando", None, "Redactando", None],
+        )
+        for label in view.waiting_calls:
+            if label is not None:
+                self.assertNotIn("Selector", label)
+                self.assertNotIn("Humanizador", label)
+                self.assertNotIn("Ejecutando", label)
+
+    def test_waiting_skips_tool_stage_when_rejected_or_tool_fails(self) -> None:
+        client = FakeClient(
+            plan(tool_req("leé a.txt", "read", path="a.txt")), "no"
+        )
+        view = RecordingView()
+        run_turn(
+            self.session, self.registry, ScriptedGate([False]), client,
+            "Leé a.txt", store=self.store, view=view,
+        )
+        self.assertEqual(
+            view.waiting_calls,
+            ["Pensando", None, "Redactando", None],
+        )
+
+        self.session.mode = "automatic"
+        client2 = FakeClient(
+            plan(tool_req("leé nope", "read", path="nope.txt")), "falló"
+        )
+        view2 = RecordingView()
+        run_turn(
+            self.session, self.registry, ScriptedGate([]), client2,
+            "Leé nope", store=self.store, view=view2,
+        )
+        self.assertEqual(
+            view2.waiting_calls,
+            ["Pensando", None, "Trabajando", None, "Redactando", None],
+        )
+
+    def test_waiting_retry_labels_and_clear_on_exhaustion(self) -> None:
+        client = ScriptedClient(
+            TransientModelError("timeout"),
+            plan({"text": "hola", "kind": "chat"}),
+            TransientModelError("timeout"),
+            "Hola.",
+        )
+        view = RecordingView()
+        with mock.patch("yoke.loop.time.sleep"):
+            run_turn(
+                self.session, self.registry, ScriptedGate([]), client,
+                "hola", store=self.store, view=view,
+            )
+        self.assertEqual(
+            view.waiting_calls,
+            [
+                "Pensando", "Reintentando 1/3", None,
+                "Redactando", "Reintentando 1/3", None,
+            ],
+        )
+
+        exhausted = ScriptedClient(*([TransientModelError("HTTP 503")] * 4))
+        view2 = RecordingView()
+        with mock.patch("yoke.loop.time.sleep"):
+            with self.assertRaises(YokeError):
+                run_turn(
+                    self.session, self.registry, ScriptedGate([]), exhausted,
+                    "hola", store=self.store, view=view2,
+                )
+        self.assertEqual(
+            view2.waiting_calls,
+            [
+                "Pensando", "Reintentando 1/3", "Reintentando 2/3",
+                "Reintentando 3/3", None,
+            ],
+        )
+
+    def test_waiting_manual_mode_has_no_retry_label_and_clears_on_error(self) -> None:
+        config = self.store.get_config()
+        config.retry_mode = "manual"
+        self.store.save_config(config)
+        client = ScriptedClient(TransientModelError("HTTP 503"))
+        view = RecordingView()
+        with mock.patch("yoke.loop.time.sleep") as sleep:
+            with self.assertRaises(YokeError):
+                run_turn(
+                    self.session, self.registry, ScriptedGate([]), client,
+                    "hola", store=self.store, view=view,
+                )
+        sleep.assert_not_called()
+        self.assertEqual(view.waiting_calls, ["Pensando", None])
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 # Estructura — Yoke v2 (documento canónico)
 
-Estado: acordado y construido por capas hasta `v0.39.1` (Estructura v2 desde
+Estado: acordado y construido por capas hasta `v0.39.2` (Estructura v2 desde
 `v0.8.0`; TUI de 4 zonas desde `v0.15.0`; evaluación de `discover`/selector en
-`v0.12.0`; alineación documental en `v0.38.0`).
+`v0.12.0`; alineación documental en `v0.38.0`; espera visible en `v0.39.2`).
 Alcance: qué es Yoke, cómo arma el contexto, cómo decide y ejecuta, dónde vive
 el estado y qué queda pendiente. Todo lo descriptivo acá corresponde al código
 real de `yoke/`; la cola de trabajo está en `TODO.md`.
@@ -184,6 +184,13 @@ Antes de cada Acción se imprime `[RUN] <acción legible>` (incluso preaprobada)
 y después `[OK] <resumen>` / `[ERROR] <error>` / `[CANCEL] <acción>`.
 `yoke/tools.py` no imprime: la vista vive en `loop.py`.
 
+Mientras se espera (`v0.39.2`) la TUI muestra una línea transitoria en Z2 con
+loader de 1 a 3 puntos (`Pensando.` / `Pensando..` / `Pensando...`):
+`Pensando` durante la llamada inicial, `Trabajando` mientras ejecuta una
+herramienta tras la aprobación, `Redactando` durante la llamada final y
+`Reintentando n/N` durante un reintento de red. Se limpia al volver o fallar y
+no nombra piezas internas; el modo plano no imprime nada distinto.
+
 ## 8. Persistencia
 
 - **sqlite** (`~/.local/share/yoke/yoke.db`, o `$XDG_DATA_HOME/yoke/yoke.db`),
@@ -318,6 +325,9 @@ Fallback al activar provider: `last_model` del provider → primer modelo de
 - `v0.39.1`: reintentos automáticos en llamadas al modelo y `retry_mode`
   (`auto`/`manual`) en `/config`; `manual` sin reintentos automáticos hasta el
   botón de `v0.39.3`.
+- `v0.39.2`: espera visible solo TUI como línea transitoria en Z2
+  (`Pensando`/`Trabajando`/`Redactando`/`Reintentando n/N`) con loader
+  `.`/`..`/`...`; en modo plano no cambia la salida.
 - `v0.19.0`: archivado (`rechazado`): fila de notificaciones de tareas en
   background sin origen de eventos mientras la ejecución en segundo plano siga
   fuera de alcance (§12); reevaluar si se define `bash` async y su cola.

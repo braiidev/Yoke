@@ -19,6 +19,7 @@ from yoke.ui import (
     CursesView,
     PlainView,
     SHORTCUTS,
+    WAITING_FRAMES,
     _LineEdit,
     action_for_title,
     apply_completion,
@@ -249,6 +250,59 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(decision, "always")
         lines = [str(c.args[0]) if c.args else "" for c in printed.call_args_list]
         self.assertIn("      [ once ]  [ always ]  [ cancel ]", lines)
+
+    def test_plain_waiting_is_noop_without_output(self):
+        view = PlainView()
+        with mock.patch("builtins.print") as printed:
+            view.waiting("Pensando")
+            view.waiting(None)
+        printed.assert_not_called()
+
+    def test_waiting_line_is_transient_in_z2_and_cycles_loader_frames(self):
+        screen = _FakeWindow()
+        view = _view(screen)
+        view.out("  -- /session --")
+        view.out("  path        : /tmp")
+        view.out("  [ volver ]")
+        with mock.patch("yoke.ui.threading.Thread"):
+            view.waiting("Pensando")
+        self.assertIn("Pensando.", _drawn(screen))
+        self.assertEqual(view._layout()[3], 1)  # Z2 de una fila
+        frames = []
+        for _ in range(4):
+            view._waiting_frame = (view._waiting_frame + 1) % len(WAITING_FRAMES)
+            view.render()
+            frames.append(screen.cells[(20, 1)][0])
+        self.assertEqual(
+            frames,
+            ["Pensando..", "Pensando...", "Pensando.", "Pensando.."],
+        )
+        with mock.patch("yoke.ui.threading.Thread"):
+            view.waiting(None)
+        drawn = _drawn(screen)
+        self.assertNotIn("Pensando", drawn)
+        self.assertIn("path        : /tmp", drawn)
+        self.assertIn("[ volver ]", drawn)
+
+    def test_waiting_loop_advances_frame_until_stopped(self):
+        screen = _FakeWindow()
+        view = _view(screen)
+        view._waiting_label = "Trabajando"
+        calls = []
+
+        class _Stop:
+            def wait(self, interval):
+                calls.append(interval)
+                return len(calls) > 1
+
+            def is_set(self):
+                return False
+
+        stop = _Stop()
+        view._waiting_stop = stop
+        view._waiting_loop(stop)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Trabajando..", _drawn(screen))
 
     def test_curses_view_draws_four_zones_and_styles(self):
         screen = _FakeWindow()

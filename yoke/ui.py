@@ -12,6 +12,7 @@ import re
 import sqlite3
 import sys
 import textwrap
+import threading
 from dataclasses import dataclass
 
 from . import __version__, menus
@@ -22,6 +23,10 @@ from .menus import MenuIO
 from .models import Proposal
 from .palettes import PALETTE_NAMES, canonical_token, effective_palette
 from .paths import path_completions
+
+WAITING_FRAMES = (".", "..", "...")
+WAITING_INTERVAL = 0.25
+
 
 try:
     import curses
@@ -191,6 +196,9 @@ def run_tui(fn):
 class PlainView(MenuIO):
     """Modo plano: salida textual idéntica a v2, sin ANSI."""
 
+    def waiting(self, text: str | None = None) -> None:
+        """La espera es solo visual de la TUI; en plano no imprime nada."""
+
     def live(self, text: str = "", style: str = "") -> None:
         print(text)
 
@@ -301,6 +309,11 @@ class CursesView(MenuIO):
         self.status: dict[str, str] = {}
         self._current_prompt = "> "
         self._overlay: tuple[Proposal, int] | None = None
+        self._waiting_label: str | None = None
+        self._waiting_frame = 0
+        self._waiting_lock = threading.RLock()
+        self._waiting_stop: threading.Event | None = None
+        self._waiting_thread: threading.Thread | None = None
 
     def _detect_unicode(self) -> bool:
         try:
@@ -653,6 +666,9 @@ class CursesView(MenuIO):
         espacio restante y Zona 3 permanece anclada al pie.
         """
         max_h = self._max_zone2(self._stdscr.getmaxyx()[0])
+        if self._waiting_label is not None:
+            frame = WAITING_FRAMES[self._waiting_frame % len(WAITING_FRAMES)]
+            return 1, "waiting", f"{self._waiting_label}{frame}"
         if self._help_open:
             capacity = max(1, max_h - 3)
             start = max(0, min(self._help_scroll, max(0, len(SHORTCUTS) - capacity)))
@@ -877,6 +893,9 @@ class CursesView(MenuIO):
             rows, width = payload  # type: ignore[misc]
             left = max(1, (cols - width) // 2)
             self._draw_box(z2_top, left, width, rows)
+        elif kind == "waiting":
+            self._put(z2_top, 0, " " * (cols - 1))
+            self._put(z2_top, 1, str(payload), self._attr("info"))
         elif kind == "overlay":
             self._draw_overlay(z2_top, cols, payload)  # type: ignore[arg-type]
         elif kind == "panel":
@@ -1528,6 +1547,53 @@ class CursesView(MenuIO):
         line = self._prompt_loop(prompt, False, self.history)
         self._command = line.split()[0] if line.startswith("/") else None
         return line
+
+    def waiting(self, text: str | None = None) -> None:
+        """Línea transitoria en Z2 con loader `.`/`..`/`...` mientras se espera.
+
+        `None` o texto vacío la oculta y repinta. Solo vive en la TUI; la lógica
+        y el modo plano no cambian.
+        """
+        self._stop_waiting()
+        label = " ".join(str(text).split()).rstrip(".…") if text else ""
+        if not label:
+            self.render()
+            return
+        self._waiting_label = label
+        self._waiting_frame = 0
+        self.render()
+        stop = threading.Event()
+        self._waiting_stop = stop
+        thread = threading.Thread(
+            target=self._waiting_loop, args=(stop,), daemon=True
+        )
+        self._waiting_thread = thread
+        thread.start()
+
+    def _waiting_loop(self, stop: threading.Event) -> None:
+        while not stop.wait(WAITING_INTERVAL):
+            with self._waiting_lock:
+                if stop.is_set() or self._waiting_label is None:
+                    return
+                if self._waiting_stop is not stop:
+                    return
+                self._waiting_frame = (self._waiting_frame + 1) % len(WAITING_FRAMES)
+                try:
+                    self.render()
+                except Exception:
+                    return
+
+    def _stop_waiting(self) -> None:
+        with self._waiting_lock:
+            stop = self._waiting_stop
+            thread = self._waiting_thread
+            self._waiting_stop = None
+            self._waiting_thread = None
+            self._waiting_label = None
+        if stop is not None:
+            stop.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
 
     def live(self, text: str = "", style: str = "") -> None:
         marker = status_style(text)

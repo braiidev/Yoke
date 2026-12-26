@@ -70,6 +70,10 @@ Zona 3 · Prompt fijo: rotulado + ayuda (nunca se reutiliza para elegir)
   mutar `transcript`. En `/discover` los resultados quedan visibles junto a la
   barra; `[ver detalle]` abre `/tools` con la herramienta marcada y
   `[ Nueva ]` en `/session` abre `/new`.
+- **Espera visible (`v0.39.2`):** mientras el modelo o una herramienta
+  trabajan, Z2 muestra una línea transitoria con loader `.`/`..`/`...`:
+  `Pensando`, `Trabajando`, `Redactando` o `Reintentando n/N`; se limpia al
+  volver el resultado o el error y el modo plano no cambia.
 - **Ventanita de `/comandos`:** al escribir `/` se abre en Zona 2 con hasta
   `suggestions_limit` sugerencias (5 por defecto, configurable en `/config`).
   `↑/↓` y `PageUp/PageDown` mueven `▸` y scrollean; `Enter` escribe

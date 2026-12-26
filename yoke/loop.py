@@ -50,6 +50,15 @@ def emit(view, text: str = "", style: str = "") -> None:
         view.live(text, style)
 
 
+def _waiting(view, text: str | None) -> None:
+    """Línea transitoria de espera en la TUI; en vista sin `waiting`, no-op."""
+    if view is None:
+        return
+    waiting = getattr(view, "waiting", None)
+    if callable(waiting):
+        waiting(text)
+
+
 @dataclass(frozen=True)
 class Request:
     text: str
@@ -378,11 +387,18 @@ def run_tool(
         if decision == "always":
             remember_always(session, name, args, store)
 
+    error: ToolError | None = None
+    output = ""
     try:
+        _waiting(view, "Trabajando")
         output = execute(name, args, session.cwd)
     except ToolError as exc:
-        session.log("error", tool=name, message=str(exc))
-        accion = Accion(tool=name, arguments=args, error=str(exc), estado="error")
+        error = exc
+    finally:
+        _waiting(view, None)
+    if error is not None:
+        session.log("error", tool=name, message=str(error))
+        accion = Accion(tool=name, arguments=args, error=str(error), estado="error")
         emit(view, f"  [ERROR] {accion.error}", "error")
         if store is not None:
             store.log_execution(
@@ -403,27 +419,37 @@ RETRY_DELAYS = (2.0, 4.0, 8.0)
 
 
 def _model_call(
-    session: Session, client, messages: list[dict], store: Store | None = None
+    session: Session,
+    client,
+    messages: list[dict],
+    store: Store | None = None,
+    view=None,
+    waiting: str = "Pensando",
 ) -> str:
     mode = store.get_config().retry_mode if store is not None else "auto"
     delays = RETRY_DELAYS if mode == "auto" else ()
-    last: TransientModelError | None = None
-    for attempt in range(len(delays) + 1):
-        try:
-            return client.chat(messages) or ""
-        except TransientModelError as exc:
-            last = exc
-            if attempt < len(delays):
-                time.sleep(delays[attempt])
-                continue
-        except ModelError as exc:
-            session.log("error", message=str(exc))
-            raise YokeError(f"Error del modelo: {exc}") from exc
-    assert last is not None
-    session.log("error", message=str(last))
     total = len(delays) + 1
-    detail = f"{last} (tras {total} intentos)" if total > 1 else str(last)
-    raise YokeError(f"Error del modelo: {detail}") from last
+    last: TransientModelError | None = None
+    _waiting(view, waiting)
+    try:
+        for attempt in range(total):
+            try:
+                return client.chat(messages) or ""
+            except TransientModelError as exc:
+                last = exc
+                if attempt < len(delays):
+                    _waiting(view, f"Reintentando {attempt + 1}/{len(delays)}")
+                    time.sleep(delays[attempt])
+                    continue
+            except ModelError as exc:
+                session.log("error", message=str(exc))
+                raise YokeError(f"Error del modelo: {exc}") from exc
+        assert last is not None
+        session.log("error", message=str(last))
+        detail = f"{last} (tras {total} intentos)" if total > 1 else str(last)
+        raise YokeError(f"Error del modelo: {detail}") from last
+    finally:
+        _waiting(view, None)
 
 
 def run_turn(
@@ -442,7 +468,10 @@ def run_turn(
             "content": selector_user_message(registry, previous, user_text),
         }
     ]
-    raw = _model_call(session, client, selector_messages, store=store)
+    raw = _model_call(
+        session, client, selector_messages, store=store,
+        view=view, waiting="Pensando",
+    )
     try:
         requests = parse_plan(raw)
         validate_plan(requests, registry)
@@ -543,7 +572,10 @@ def run_turn(
                 "content": json.dumps(payload, ensure_ascii=False),
             },
         ]
-        final = _model_call(session, client, humanizer_messages, store=store).strip()
+        final = _model_call(
+            session, client, humanizer_messages, store=store,
+            view=view, waiting="Redactando",
+        ).strip()
         final = final or "(sin respuesta)"
         session.log("humanizer_message", content=final)
 
