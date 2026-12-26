@@ -403,7 +403,7 @@ class ViewsTest(unittest.TestCase):
         screen.keys = ["/", "\t", "\n"]
         self.assertEqual(view.read_line("> "), "/cd")
 
-    def test_history_panel_truncates_long_lines_and_keeps_prompt_clean(self):
+    def test_history_panel_wraps_long_lines_and_keeps_prompt_clean(self):
         screen = _FakeWindow(lines=24, cols=80)
         view = _view(screen)
         view.out("  -- /history --")
@@ -412,11 +412,29 @@ class ViewsTest(unittest.TestCase):
         view.out("  [ volver ]")
         view.render(in_menu=True)
         drawn = _drawn(screen)
-        first = next(line for line in drawn.splitlines() if "x" * 69 in line)
-        self.assertEqual(first, "▸   - " + "x" * 69 + "…")
+        first = next(line for line in drawn.splitlines() if "x" * 70 in line)
+        self.assertEqual(first, "▸   - " + "x" * 70)
+        self.assertNotIn("…", drawn)
+        self.assertEqual(drawn.count("x"), 400)
         self.assertIn("[ volver ]", drawn)
         self.assertEqual(screen.cells[(22, 0)][0], "seleccioná ▸ ")
         self.assertTrue(screen.cells[(23, 0)][0].startswith("↑↓ filas y barra"))
+
+    def test_panel_wrap_adapts_to_real_width_and_keeps_full_text(self):
+        for cols in (60, 100):
+            screen = _FakeWindow(lines=24, cols=cols)
+            view = _view(screen)
+            view.out("  -- /history --")
+            view.out("  [1] " + ("palabra * " * 40))
+            view.out("  [ volver ]")
+            view.render(in_menu=True)
+            drawn = _drawn(screen)
+            self.assertNotIn("…", drawn)
+            self.assertEqual(drawn.count("palabra"), 40)
+            rows = view._panel_rows(cols)[0]
+            self.assertTrue(all(len(text) <= cols - 4 for text, _, _, _ in rows))
+            self.assertGreater(len(rows), 1)
+            self.assertTrue(rows[0][2])  # el cursor queda en la primera fila del wrap
 
     def test_panel_page_keys_scroll_long_panels(self):
         screen = _FakeWindow(lines=24, cols=80)
@@ -1117,6 +1135,47 @@ class ViewsTest(unittest.TestCase):
             self.assertIn("[1] ", frames[-1])
             self.assertIn("[2] ", frames[-1])
             self.assertEqual(view.transcript, [])
+        finally:
+            temp.cleanup()
+
+    def test_history_pair_detail_wraps_to_real_z2_width(self):
+        temp = tempfile.TemporaryDirectory()
+        try:
+            root = Path(temp.name)
+            store = Store(root / "yoke.db")
+            session = Session.new(str(root))
+            long_text = "palabra " * 80
+            session.turnos = [Turno(peticion=long_text, resultado=long_text)]
+            max_widths: list[int] = []
+            for cols in (60, 120):
+                screen = _FakeWindow(lines=24, cols=cols, keys=["\n", "\n", "\x1b"])
+                view = _view(screen)
+                frames: list[str] = []
+                original = view.render
+
+                def capture(*args, **kwargs):
+                    frames.append("\n".join(view.panel))
+                    return original(*args, **kwargs)
+
+                view.render = capture
+                state = ShellState(
+                    store=store,
+                    registry=Registry(store),
+                    session=session,
+                    session_path=root / f"{session.id}.json",
+                    connection=Connection(base_url=DEFAULT_BASE_URL),
+                    gate=ScriptedGate([]),
+                    io=view,
+                    models_fn=lambda *_: [],
+                )
+                self.assertEqual(dispatch(state, "history"), "ok")
+                detail = next(frame for frame in frames if "pareja 1" in frame)
+                lines = [line for line in detail.splitlines() if line.strip()]
+                self.assertNotIn("…", detail)
+                self.assertEqual(detail.count("palabra"), 160)
+                self.assertTrue(all(len(line) <= cols - 4 for line in lines))
+                max_widths.append(max(len(line) for line in lines))
+            self.assertGreater(max_widths[1], max_widths[0])
         finally:
             temp.cleanup()
 

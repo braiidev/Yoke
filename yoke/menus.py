@@ -74,6 +74,10 @@ Aprobación:
 class MenuIO:
     """Vista 2.5v: texto plano. v3 puede reemplazar esta clase sin tocar lógica."""
 
+    def panel_width(self) -> int:
+        """Ancho de referencia para envolver detalles (modo plano: 74 columnas útiles)."""
+        return 78
+
     def out(self, text: str = "") -> None:
         print(text)
 
@@ -128,12 +132,21 @@ def _state_row(label: str, value: object, width: int = 0) -> str:
     return f"  {label:<{max(width, len(label))}}: {value}"
 
 
-def _detail_lines(label: str, text: str, width: int = 12) -> list[str]:
-    """Envuelve un texto largo manteniendo alineada la etiqueta."""
+def _panel_width(state: ShellState) -> int:
+    getter = getattr(state.io, "panel_width", None)
+    raw = getter() if callable(getter) else 78
+    return max(24, int(raw))
+
+
+def _detail_lines(
+    state: ShellState, label: str, text: str, width: int = 12
+) -> list[str]:
+    """Envuelve un texto largo al ancho real de Z2 manteniendo alineada la etiqueta."""
     prefix = _state_row(label, "", width)
+    line_width = max(len(prefix) + 8, _panel_width(state) - 4)
     return textwrap.wrap(
         text,
-        width=74,
+        width=line_width,
         initial_indent=prefix,
         subsequent_indent=" " * len(prefix),
         break_long_words=False,
@@ -291,7 +304,9 @@ def menu_help(state: ShellState) -> None:
     _menu(state, "/help", [], [HELP.strip()])
 
 
-def _tool_lines(tools: list[ToolManifest], selected: str | None) -> list[str]:
+def _tool_lines(
+    state: ShellState, tools: list[ToolManifest], selected: str | None
+) -> list[str]:
     lines = [f"  cantidad: {len(tools)}"]
     for index, manifest in enumerate(tools, 1):
         mark = "*" if manifest.name == selected else " "
@@ -312,7 +327,9 @@ def _tool_lines(tools: list[ToolManifest], selected: str | None) -> list[str]:
                         12,
                     ),
                     *_detail_lines(
-                        "parámetros", json.dumps(current.parameters, ensure_ascii=False)
+                        state,
+                        "parámetros",
+                        json.dumps(current.parameters, ensure_ascii=False),
                     ),
                 ]
             )
@@ -566,7 +583,7 @@ def menu_tools(state: ShellState) -> None:
                 ("editar", "editar"),
                 ("eliminar", "eliminar"),
             ],
-            _tool_lines(tools, selected),
+            _tool_lines(state, tools, selected),
             current=selected,
         )
         if choice is None:
@@ -885,20 +902,26 @@ def _show_pair(state: ShellState, order: int) -> None:
     turno = turnos[len(turnos) - order]
     lines = [
         _state_row("turno", f"[{order}] de {len(turnos)}", 12),
-        *_detail_lines("pedido", turno.peticion),
+        *_detail_lines(state, "pedido", turno.peticion),
     ]
     if turno.degradacion:
-        lines.extend(_detail_lines("degradado", turno.degradacion))
+        lines.extend(_detail_lines(state, "degradado", turno.degradacion))
     if not turno.acciones:
         lines.append(_state_row("acciones", "(sin acciones)", 12))
     for accion in turno.acciones:
         lines.extend(
-            _detail_lines("acción", f"{accion.tool} {accion.arguments} => {accion.estado}")
+            _detail_lines(
+                state,
+                "acción",
+                f"{accion.tool} {accion.arguments} => {accion.estado}",
+            )
         )
         detail = accion.resultado or accion.error or ""
         if detail:
-            lines.extend(_detail_lines("detalle", detail))
-    lines.extend(_detail_lines("respuesta", turno.resultado or "(sin respuesta)"))
+            lines.extend(_detail_lines(state, "detalle", detail))
+    lines.extend(
+        _detail_lines(state, "respuesta", turno.resultado or "(sin respuesta)")
+    )
     _menu(state, f"/history · pareja {order}", [], lines)
 
 

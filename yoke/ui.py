@@ -526,10 +526,13 @@ class CursesView(MenuIO):
                     return [(cmd, cmd, ""), ("volver", "volver", "")]
         return [("volver", "volver", "")]
 
-    def _panel_rows(self, cols: int) -> tuple[list[tuple[str, str, bool]], list[tuple[str, str, str]]]:
-        """Filas de Zona 2 sin números, con viñeta `-`, `▸` y `*` de estado."""
+    def panel_width(self) -> int:
+        """Ancho real de la terminal para envolver detalles y filas de Z2."""
+        return self._stdscr.getmaxyx()[1]
+
+    def _panel_rows(self, cols: int) -> tuple[list[tuple[str, str, bool, bool]], list[tuple[str, str, str]]]:
+        """Filas de Zona 2 sin números, con viñeta `-`, `▸`, `*` y wrap."""
         width = max(1, cols - 4)
-        ellipsis = "…" if self._unicode else ">"
         options = menu_options(self.panel)
         items = list_options(self.panel)
         title = panel_title(self.panel)
@@ -540,7 +543,7 @@ class CursesView(MenuIO):
         show_options = show_option_rows(
             title, options, items, [line for line in self.panel if _RESULT_RE.match(line)]
         )
-        rows: list[tuple[str, str, bool]] = []
+        rows: list[tuple[str, str, bool, bool]] = []
         for raw_index, line in enumerate(self.panel):
             if _BACK_RE.match(line) or _TITLE_RE.match(line):
                 continue
@@ -570,38 +573,63 @@ class CursesView(MenuIO):
                 )
                 gap = "  " if marked else " "
                 text = f"  {'*' if marked else ' '}{gap}- {body}"
+                continuation = " " * (len(text) - len(body))
             else:
                 text = line
+                colon = re.match(r"^(\s+[^:]{1,24}:\s+)", text)
+                continuation = " " * (len(colon.group(1)) if colon else 2)
             style = "section" if _SECTION_RE.match(line) else ""
             if line.lstrip().startswith("* [OK]"):
                 style = "ok"
             order = focus_order.get(raw_index)
             focused = not self._in_bar and order is not None and order == self._list_cursor
-            if len(text) > width:
-                text = text[: width - 1] + ellipsis
-            if focused and text:
-                text = self._cursor() + text[1:]
-            rows.append((text, style, focused))
+            if len(text) <= width:
+                parts = [text]
+            else:
+                parts = textwrap.wrap(
+                    text,
+                    width=width,
+                    subsequent_indent=continuation,
+                    break_long_words=True,
+                    break_on_hyphens=False,
+                    replace_whitespace=False,
+                    drop_whitespace=True,
+                ) or [text[:width]]
+            for part_index, part in enumerate(parts):
+                first = part_index == 0
+                row_focused = focused and first
+                if row_focused and part:
+                    part = self._cursor() + part[1:]
+                rows.append((part, style, row_focused, not first))
         return rows, actions
 
     def _max_zone2(self, lines: int) -> int:
         """Alto máximo de Zona 2: reserva estado, separadores y ≥1 fila de Zona 1."""
         return max(1, lines - 8)
 
-    def _follow_cursor(self, rows: list[tuple[str, str, bool]], capacity: int) -> None:
-        """Ajusta `_panel_scroll` (fila superior) para que `▸` quede a la vista."""
+    def _follow_cursor(self, rows: list[tuple[str, str, bool, bool]], capacity: int) -> None:
+        """Ajusta `_panel_scroll` (fila superior) para que `▸` y su wrap queden a la vista."""
         if capacity <= 0:
             return
-        selected = next((index for index, (_, _, flag) in enumerate(rows) if flag), None)
+        selected = next(
+            (index for index, (_, _, flag, _) in enumerate(rows) if flag), None
+        )
         hidden = max(0, len(rows) - capacity)
         if selected is None:
             self._panel_scroll = hidden  # sin fila activa, mostrar el final del panel
             return
+        end = selected
+        while end + 1 < len(rows) and rows[end + 1][3]:
+            end += 1
         start = max(0, min(self._panel_scroll, hidden))
-        if selected < start:
+        if end - selected + 1 > capacity:
+            # El bloque enfocado no entra completo: priorizar la fila con `▸`.
+            if selected < start or selected >= start + capacity:
+                self._panel_scroll = selected
+        elif selected < start:
             self._panel_scroll = selected
-        elif selected >= start + capacity:
-            self._panel_scroll = max(0, selected - capacity + 1)
+        elif end >= start + capacity:
+            self._panel_scroll = max(0, end - capacity + 1)
 
     def _action_line(self, actions: list[tuple[str, str, str]]) -> str:
         """Barra única de acciones, sin números, con `▸` sobre el botón activo."""
@@ -853,7 +881,7 @@ class CursesView(MenuIO):
             self._draw_overlay(z2_top, cols, payload)  # type: ignore[arg-type]
         elif kind == "panel":
             visible_rows, buttons, hidden = payload  # type: ignore[misc]
-            for index, (text, style, selected) in enumerate(visible_rows):
+            for index, (text, style, selected, _continued) in enumerate(visible_rows):
                 attr = self._attr("info" if selected else style, bold=selected or style == "section")
                 if style == "section" and curses is not None:
                     attr |= curses.A_UNDERLINE
