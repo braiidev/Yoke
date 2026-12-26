@@ -120,6 +120,12 @@ Zona 3 · Prompt fijo: rotulado + ayuda (nunca se reutiliza para elegir)
   para las próximas. Un código de salida distinto de
   cero (`bash` incluido) se cataloga como `error` con `código: N` y la salida
   real, sin escapes ANSI; el Humanizador trabaja sobre ese estado verdadero.
+- **Reintentos de red (`v0.39.1`):** el ajuste **Reintentos** de `/config`
+  decide `Automático` (default: 1 intento + 3 reintentos con esperas de 2 s,
+  4 s y 8 s) o `Manual` (sin reintentos automáticos). Solo se reintentan
+  timeout, conexión cortada y HTTP 429/5xx; 4xx, respuesta inválida y planes
+  inválidos fallan de inmediato. Agotados los intentos se registra un único
+  `error` y se devuelve el mismo error del modelo con `(tras 4 intentos)`.
 
 ## Comandos (submenús, sin argumentos)
 
@@ -140,7 +146,7 @@ modo plano conserva la numeración); cada uno consume su propio `volver`
 | `/clear` | Limpia solo Z2 sin borrar Z1 ni el historial |
 | `/history` | Turnos de la sesión actual con sus Acciones y estados; `Enter` muestra la pareja Q&A completa y ofrece limpiar el historial |
 | `/new` | Crea sesión nueva (nombre opcional) |
-| `/config` | 13 ajustes conductuales y paleta (`theme`); sin credenciales ni conexión; edición en el lugar y en caliente |
+| `/config` | 14 ajustes conductuales (`theme`, red, reintentos, aprobaciones, límites); sin credenciales ni conexión; edición en el lugar y en caliente |
 | `/effort` | `none` (apagado) / `low` / `medium` / `high` |
 | `/memory` | Idea, sin datos todavía |
 | `/quit` / `/exit` | Sale guardando la sesión |
@@ -151,7 +157,7 @@ primer modelo de `/models`, y si no se puede listar queda sin modelo y avisa.
 ## Datos y logs
 
 - `~/.local/share/yoke/yoke.db` (o `$XDG_DATA_HOME/yoke/yoke.db`): 6 tablas:
-  `config` (conexión + los 13 ajustes de `/config`), `providers`, `tools`,
+  `config` (conexión + los 14 ajustes de `/config`), `providers`, `tools`,
   `execution_log` (auditoría de cada Acción: `ok` / `error` / `rechazado`),
   `prompt_history` (historial del prompt, con filtro de secretos) y
   `always_allowed` (aprobaciones `always` con `always_scope = persistent`).

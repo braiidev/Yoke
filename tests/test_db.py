@@ -266,6 +266,7 @@ class StoreTest(unittest.TestCase):
         config.request_timeout = 12.5
         config.always_scope = "persistent"
         config.suggestions_limit = 7
+        config.retry_mode = "manual"
         self.store.save_config(config)
         loaded = self.store.get_config()
         self.assertEqual(loaded.theme, "dusk")
@@ -274,6 +275,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(loaded.request_timeout, 12.5)
         self.assertEqual(loaded.always_scope, "persistent")
         self.assertEqual(loaded.suggestions_limit, 7)
+        self.assertEqual(loaded.retry_mode, "manual")
 
     def test_config_extra_columns_migrate_old_schema(self) -> None:
         path = Path(self.temp.name) / "old.db"
@@ -298,6 +300,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(config.theme, "classic")
         self.assertEqual(config.prompt_history_limit, 500)
         self.assertIs(config.show_commands_in_z1, False)
+        self.assertEqual(config.retry_mode, "auto")
 
     def test_prompt_history_respects_config_limit_and_filter(self) -> None:
         config = self.store.get_config()

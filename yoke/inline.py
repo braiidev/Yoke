@@ -226,6 +226,9 @@ INLINE_CONFIG_FIELDS: tuple[InlineField, ...] = (
     InlineField("suggestions_limit", "Sugerencias de /comandos", "number",
                 step=1, minimum=3, maximum=8, default=5, entero=True),
     InlineField("show_icons", "Iconos en Z1", "choice", choices=_BOOL_CHOICES, default=True),
+    InlineField("retry_mode", "Reintentos", "choice",
+                choices=(("auto", "Automático"), ("manual", "Manual")),
+                default="auto"),
 )
 INLINE_CONFIG_BY_KEY = {field.clave: field for field in INLINE_CONFIG_FIELDS}
 

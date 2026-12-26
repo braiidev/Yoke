@@ -44,6 +44,7 @@ CONFIG_EXTRA_DEFAULTS: dict[str, tuple[str, object]] = {
     "suggestions_limit": ("INTEGER NOT NULL DEFAULT 5", 5),
     "show_commands_in_z1": ("INTEGER NOT NULL DEFAULT 0", False),
     "show_icons": ("INTEGER NOT NULL DEFAULT 1", True),
+    "retry_mode": ("TEXT NOT NULL DEFAULT 'auto'", "auto"),
 }
 
 # Contenido de arranque del catálogo: editable en sqlite, no código fijo.
@@ -193,6 +194,7 @@ class Config:
     suggestions_limit: int = 5
     show_commands_in_z1: bool = False
     show_icons: bool = True
+    retry_mode: str = "auto"
 
 
 @dataclass

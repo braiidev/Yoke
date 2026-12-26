@@ -639,6 +639,13 @@ class MenusTest(unittest.TestCase):
         self.assertIs(self.store.get_config().show_icons, True)
         self.assertIs(self.connection.config.show_icons, True)
 
+    def test_config_edits_retry_mode(self) -> None:
+        self.io.answers = ["editar", "14", "manual", "volver"]
+        dispatch(self.state, "config")
+        self.assertEqual(self.store.get_config().retry_mode, "manual")
+        self.assertEqual(self.connection.config.retry_mode, "manual")
+        self.assertIn("[OK] Reintentos: Manual", self.io.text())
+
     def test_model_cache_ttl_reuses_catalog_across_visits(self) -> None:
         config = self.store.get_config()
         config.models_cache_ttl = 60

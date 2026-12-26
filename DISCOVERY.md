@@ -1,6 +1,6 @@
 # Estructura — Yoke v2 (documento canónico)
 
-Estado: acordado y construido por capas hasta `v0.37.0` (Estructura v2 desde
+Estado: acordado y construido por capas hasta `v0.39.1` (Estructura v2 desde
 `v0.8.0`; TUI de 4 zonas desde `v0.15.0`; evaluación de `discover`/selector en
 `v0.12.0`; alineación documental en `v0.38.0`).
 Alcance: qué es Yoke, cómo arma el contexto, cómo decide y ejecuta, dónde vive
@@ -101,6 +101,14 @@ Usuario → Yoke → Selector (contexto construido) → plan de 1..3 requests
    sesión ni del log (`v0.13.0`). No hay piso fijo adicional de tools: el
    Selector ya recibe el catálogo completo y las 6 bootstrap son inmutables.
    Planes mixtos (-tool ejecutable + una degradada-) siguen el flujo normal.
+6. **Reintentos de red (`v0.39.1`):** cada llamada al modelo (Selector y
+   Humanizador) reintenta solo fallos transitorios —timeout, conexión cortada,
+   `URLError` y HTTP 429/500/502/503/504—; 400/401/403/404/422, JSON inválido,
+   respuesta inválida y planes inválidos no se reintentan. `retry_mode` en
+   `/config` decide: `auto` (default) hace 1 intento inicial + 3 reintentos con
+   esperas de 2 s, 4 s y 8 s; `manual` no hace reintentos automáticos. Si se
+   agotan, se registra un único evento `error` y el mismo `YokeError` con
+   `(tras 4 intentos)`. No aplica a `fetch_models`.
 
 ## 6. Catálogo de herramientas
 
@@ -180,7 +188,7 @@ y después `[OK] <resumen>` / `[ERROR] <error>` / `[CANCEL] <acción>`.
 
 - **sqlite** (`~/.local/share/yoke/yoke.db`, o `$XDG_DATA_HOME/yoke/yoke.db`),
   6 tablas: `config` (1 fila: `base_url`, `api_key`, `model`,
-  `reasoning_effort`, `provider` + los 13 ajustes de `/config`), `providers`
+  `reasoning_effort`, `provider` + los 14 ajustes de `/config`), `providers`
   (`name`, `base_url`, `api_key`, `reasoning_effort`, `last_model`), `tools`,
   `execution_log` (append-only), `prompt_history` (entradas del prompt con
   filtro de secretos) y `always_allowed` (claves de aprobaciones `always`
@@ -276,7 +284,7 @@ lógica y estado; el detalle de la interfaz vive en `README.md`.
 | `/clear` | Limpia solo Z2 (`clear_panel`) sin borrar Z1 ni el historial |
 | `/history` | Turnos de la sesión actual con Acciones y estado (`ok/error/rechazado`); `Enter` muestra la pareja Q&A completa sin truncar y ofrece limpiar el historial |
 | `/new` | Guarda actual y crea sesión limpia (nombre opcional) |
-| `/config` | 13 ajustes conductuales (historial, sesiones, aprobaciones, red, límites TUI) y paleta de 4 temas (`theme`), sin credenciales ni conexión; edición en el lugar y en caliente |
+| `/config` | 14 ajustes conductuales (historial, sesiones, aprobaciones, red, reintentos, límites TUI) y paleta de 4 temas (`theme`), sin credenciales ni conexión; edición en el lugar y en caliente |
 | `/effort` | `none` (apagado) / `low` / `medium` / `high`; hot-swap + persiste en config y provider |
 | `/memory` | Placeholder: «idea, sin datos» (Yoke no aprende nada) |
 | `/quit` `/exit` | Sale guardando la sesión |
@@ -307,6 +315,9 @@ Fallback al activar provider: `last_model` del provider → primer modelo de
 - `v0.15.0`–`v0.37.0`: TUI de 4 zonas, historial persistente, `/config` con
   paletas, `/cd`, `/clear`, `/history` y campos inline; cada tarea cerrada con
   VERDE en `TODO.md`.
+- `v0.39.1`: reintentos automáticos en llamadas al modelo y `retry_mode`
+  (`auto`/`manual`) en `/config`; `manual` sin reintentos automáticos hasta el
+  botón de `v0.39.3`.
 - `v0.19.0`: archivado (`rechazado`): fila de notificaciones de tareas en
   background sin origen de eventos mientras la ejecución en segundo plano siga
   fuera de alcance (§12); reevaluar si se define `bash` async y su cola.

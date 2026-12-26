@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from .db import Store
 from .gate import is_preapproved_always, needs_approval, remember_always
 from .models import Accion, Proposal, Risk, Turno
-from .operators import ModelError
+from .operators import ModelError, TransientModelError
 from .registry import Registry
 from .session import Session
 from .tools import ToolError, execute
@@ -399,12 +399,31 @@ def run_tool(
     return accion
 
 
-def _model_call(session: Session, client, messages: list[dict]) -> str:
-    try:
-        return client.chat(messages) or ""
-    except ModelError as exc:
-        session.log("error", message=str(exc))
-        raise YokeError(f"Error del modelo: {exc}") from exc
+RETRY_DELAYS = (2.0, 4.0, 8.0)
+
+
+def _model_call(
+    session: Session, client, messages: list[dict], store: Store | None = None
+) -> str:
+    mode = store.get_config().retry_mode if store is not None else "auto"
+    delays = RETRY_DELAYS if mode == "auto" else ()
+    last: TransientModelError | None = None
+    for attempt in range(len(delays) + 1):
+        try:
+            return client.chat(messages) or ""
+        except TransientModelError as exc:
+            last = exc
+            if attempt < len(delays):
+                time.sleep(delays[attempt])
+                continue
+        except ModelError as exc:
+            session.log("error", message=str(exc))
+            raise YokeError(f"Error del modelo: {exc}") from exc
+    assert last is not None
+    session.log("error", message=str(last))
+    total = len(delays) + 1
+    detail = f"{last} (tras {total} intentos)" if total > 1 else str(last)
+    raise YokeError(f"Error del modelo: {detail}") from last
 
 
 def run_turn(
@@ -423,7 +442,7 @@ def run_turn(
             "content": selector_user_message(registry, previous, user_text),
         }
     ]
-    raw = _model_call(session, client, selector_messages)
+    raw = _model_call(session, client, selector_messages, store=store)
     try:
         requests = parse_plan(raw)
         validate_plan(requests, registry)
@@ -524,7 +543,7 @@ def run_turn(
                 "content": json.dumps(payload, ensure_ascii=False),
             },
         ]
-        final = _model_call(session, client, humanizer_messages).strip()
+        final = _model_call(session, client, humanizer_messages, store=store).strip()
         final = final or "(sin respuesta)"
         session.log("humanizer_message", content=final)
 

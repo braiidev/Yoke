@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
 
 from . import __version__
 
+# Códigos HTTP que el servicio puede devolver de forma transitoria.
+TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
+
 
 class ModelError(Exception):
     pass
+
+
+class TransientModelError(ModelError):
+    """Fallo transitorio de red o del servicio; admite reintento."""
 
 
 def fetch_models(
@@ -78,9 +86,20 @@ class OpenAIClient:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 data = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", "replace")[:500]
-            raise ModelError(f"HTTP {exc.code}: {body}") from exc
-        except Exception as exc:  # red, timeout, JSON
+            try:
+                body = exc.read().decode("utf-8", "replace")[:500]
+            finally:
+                exc.close()
+            error = TransientModelError if exc.code in TRANSIENT_HTTP_CODES else ModelError
+            raise error(f"HTTP {exc.code}: {body}") from exc
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+        ) as exc:  # red, timeout, conexión cortada
+            raise TransientModelError(str(exc) or exc.__class__.__name__) from exc
+        except Exception as exc:  # JSON inválido u otro fallo no transitorio
             raise ModelError(str(exc)) from exc
         try:
             message = data["choices"][0]["message"]

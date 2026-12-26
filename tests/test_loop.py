@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from yoke.db import Store
 from yoke.gate import ScriptedGate
@@ -15,6 +16,7 @@ from yoke.loop import (
     selector_user_message,
     validate_plan,
 )
+from yoke.operators import ModelError, TransientModelError
 from yoke.registry import Registry
 from yoke.session import Session
 
@@ -29,6 +31,23 @@ class FakeClient:
         if not self.replies:
             raise AssertionError("llamada extra al modelo")
         return self.replies.pop(0)
+
+
+class ScriptedClient:
+    """Devuelve respuestas o lanza errores guionados en orden."""
+
+    def __init__(self, *outcomes: object) -> None:
+        self.outcomes = list(outcomes)
+        self.calls: list[list[dict]] = []
+
+    def chat(self, messages: list[dict]) -> str:
+        self.calls.append(messages)
+        if not self.outcomes:
+            raise AssertionError("llamada extra al modelo")
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return str(outcome)
 
 
 def plan(*requests: dict) -> str:
@@ -531,6 +550,101 @@ class YokeLoopTest(unittest.TestCase):
         self.assertEqual(format_action("search", {"query": "Yoke", "path": "README.md"}), 'search: "Yoke" en README.md')
         self.assertEqual(format_action("bash", {"command": "echo hi"}), "bash: echo hi")
         self.assertEqual(format_action("list", {"path": "."}), "list: .")
+
+    def test_transient_error_retries_selector_with_backoff_and_succeeds(self) -> None:
+        chat_plan = plan({"text": "hola", "kind": "chat"})
+        client = ScriptedClient(
+            TransientModelError("HTTP 503"), chat_plan, "Hola."
+        )
+        with mock.patch("yoke.loop.time.sleep") as sleep:
+            answer = run_turn(
+                self.session, self.registry, ScriptedGate([]), client,
+                "hola", store=self.store,
+            )
+        self.assertEqual(answer, "Hola.")
+        self.assertEqual(sleep.call_args_list, [mock.call(2.0)])
+        self.assertEqual(len(client.calls), 3)
+        self.assertEqual(self.session.turn, 1)
+        self.assertFalse([e for e in self.session.events if e.type == "error"])
+
+    def test_transient_error_retries_humanizer_with_backoff_and_succeeds(self) -> None:
+        client = ScriptedClient(
+            plan({"text": "hola", "kind": "chat"}),
+            TransientModelError("timeout"),
+            TransientModelError("timeout"),
+            "Hola.",
+        )
+        with mock.patch("yoke.loop.time.sleep") as sleep:
+            answer = run_turn(
+                self.session, self.registry, ScriptedGate([]), client,
+                "hola", store=self.store,
+            )
+        self.assertEqual(answer, "Hola.")
+        self.assertEqual(
+            sleep.call_args_list, [mock.call(2.0), mock.call(4.0)]
+        )
+        self.assertEqual(len(client.calls), 4)
+        self.assertEqual(self.session.turn, 1)
+
+    def test_transient_error_exhausts_four_attempts_then_logs_once(self) -> None:
+        client = ScriptedClient(*([TransientModelError("HTTP 503")] * 4))
+        with mock.patch("yoke.loop.time.sleep") as sleep:
+            with self.assertRaises(YokeError) as ctx:
+                run_turn(
+                    self.session, self.registry, ScriptedGate([]), client,
+                    "hola", store=self.store,
+                )
+        self.assertEqual(
+            sleep.call_args_list,
+            [mock.call(2.0), mock.call(4.0), mock.call(8.0)],
+        )
+        self.assertEqual(len(client.calls), 4)
+        self.assertIn("HTTP 503", str(ctx.exception))
+        self.assertIn("tras 4 intentos", str(ctx.exception))
+        errors = [e for e in self.session.events if e.type == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(self.session.turn, 0)
+        self.assertEqual(self.session.turnos, [])
+        self.assertEqual(self.session.messages, [])
+
+    def test_retry_mode_manual_disables_automatic_retries(self) -> None:
+        config = self.store.get_config()
+        config.retry_mode = "manual"
+        self.store.save_config(config)
+        client = ScriptedClient(
+            TransientModelError("HTTP 503"),
+            plan({"text": "hola", "kind": "chat"}),
+            "Hola.",
+        )
+        with mock.patch("yoke.loop.time.sleep") as sleep:
+            with self.assertRaises(YokeError) as ctx:
+                run_turn(
+                    self.session, self.registry, ScriptedGate([]), client,
+                    "hola", store=self.store,
+                )
+        sleep.assert_not_called()
+        self.assertEqual(len(client.calls), 1)
+        self.assertIn("HTTP 503", str(ctx.exception))
+        self.assertNotIn("tras", str(ctx.exception))
+        self.assertEqual(
+            len([e for e in self.session.events if e.type == "error"]), 1
+        )
+
+    def test_non_transient_error_is_not_retried(self) -> None:
+        client = ScriptedClient(
+            ModelError("HTTP 401: no autorizado"),
+            plan({"text": "hola", "kind": "chat"}),
+            "Hola.",
+        )
+        with mock.patch("yoke.loop.time.sleep") as sleep:
+            with self.assertRaises(YokeError) as ctx:
+                run_turn(
+                    self.session, self.registry, ScriptedGate([]), client,
+                    "hola", store=self.store,
+                )
+        sleep.assert_not_called()
+        self.assertEqual(len(client.calls), 1)
+        self.assertIn("HTTP 401", str(ctx.exception))
 
 
 if __name__ == "__main__":

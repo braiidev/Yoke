@@ -10,7 +10,7 @@ from unittest import mock
 
 from yoke import cli
 from yoke.db import DEFAULT_BASE_URL, Config, Store
-from yoke.operators import ModelError, OpenAIClient, fetch_models
+from yoke.operators import ModelError, OpenAIClient, TransientModelError, fetch_models
 
 
 def _response(content: str = '{"ok":true}') -> mock.MagicMock:
@@ -159,6 +159,49 @@ class OpenAIClientTest(unittest.TestCase):
         finally:
             error.close()
 
+
+    def _http_error(self, code: int) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError(
+            "https://api.example/v1/chat/completions",
+            code,
+            "error",
+            {},
+            io.BytesIO(b"error"),
+        )
+
+    def test_chat_marks_transient_http_and_network_errors(self) -> None:
+        client = OpenAIClient("https://api.example/v1", "key", "model")
+        for code in (429, 500, 502, 503, 504):
+            with self.subTest(code=code):
+                with mock.patch("urllib.request.urlopen", side_effect=self._http_error(code)):
+                    with self.assertRaises(TransientModelError):
+                        client.chat([{"role": "user", "content": "hola"}])
+        for error in (
+            urllib.error.URLError("sin red"),
+            TimeoutError("timeout"),
+            ConnectionResetError("reset"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                with mock.patch("urllib.request.urlopen", side_effect=error):
+                    with self.assertRaises(TransientModelError):
+                        client.chat([{"role": "user", "content": "hola"}])
+
+    def test_chat_non_transient_errors_are_plain_model_error(self) -> None:
+        client = OpenAIClient("https://api.example/v1", "key", "model")
+        for code in (400, 401, 403, 404, 422):
+            with self.subTest(code=code):
+                with mock.patch("urllib.request.urlopen", side_effect=self._http_error(code)):
+                    with self.assertRaises(ModelError) as ctx:
+                        client.chat([{"role": "user", "content": "hola"}])
+                self.assertNotIsInstance(ctx.exception, TransientModelError)
+        bad_json = mock.MagicMock()
+        bad_json.read.return_value = b"no es json"
+        bad_json.__enter__.return_value = bad_json
+        bad_json.__exit__.return_value = False
+        with mock.patch("urllib.request.urlopen", return_value=bad_json):
+            with self.assertRaises(ModelError) as ctx:
+                client.chat([{"role": "user", "content": "hola"}])
+        self.assertNotIsInstance(ctx.exception, TransientModelError)
 
     def test_connection_timeout_precedence_and_config_preservation(self) -> None:
         from yoke.connection import connection_from_env

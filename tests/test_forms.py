@@ -11,6 +11,7 @@ from yoke.gate import ScriptedGate
 from yoke.inline import (
     CD_PATH_FIELD,
     EFFORT_FIELD,
+    INLINE_CONFIG_BY_KEY,
     INLINE_CONFIG_FIELDS,
     MODE_CHOICES,
     PROVIDER_KEY_FIELD,
@@ -51,6 +52,11 @@ class CriterioCamposTest(unittest.TestCase):
         self.assertNotIn("exec", row)
         for field in INLINE_CONFIG_FIELDS:
             self.assertNotIn("_", field.etiqueta)
+        retry = INLINE_CONFIG_BY_KEY["retry_mode"]
+        self.assertEqual(retry.etiqueta, "Reintentos")
+        self.assertEqual(retry.parse("Automático"), ("auto", None))
+        self.assertEqual(retry.parse("manual"), ("manual", None))
+        self.assertIn("Manual", inline_row(retry, "manual", 14))
 
     def test_clave_nunca_se_muestra_en_claro(self):
         self.assertIn("****1234", PROVIDER_KEY_FIELD.display("sk-1234"))
