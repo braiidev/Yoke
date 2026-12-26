@@ -1,7 +1,8 @@
 # Estructura — Yoke v2 (documento canónico)
 
-Estado: acordado y construido por capas hasta `v0.12.0` (Estructura v2 desde
-`v0.8.0`; evaluación de `discover`/selector en `v0.12.0`).
+Estado: acordado y construido por capas hasta `v0.37.0` (Estructura v2 desde
+`v0.8.0`; TUI de 4 zonas desde `v0.15.0`; evaluación de `discover`/selector en
+`v0.12.0`; alineación documental en `v0.38.0`).
 Alcance: qué es Yoke, cómo arma el contexto, cómo decide y ejecuta, dónde vive
 el estado y qué queda pendiente. Todo lo descriptivo acá corresponde al código
 real de `yoke/`; la cola de trabajo está en `TODO.md`.
@@ -167,8 +168,9 @@ Selector.
 
 La confirmación ofrece `[ once ] [ always ] [ cancel ]` (por texto; vacío/EOF =
 `cancel`). `always` guarda la identidad exacta de la acción (`tool` + argumentos
-canónicos; comando exacto para `bash`) en `session.allowed_commands`, con vida
-de sesión. `once` y `cancel` no guardan nada.
+canónicos; comando exacto para `bash`) en `session.allowed_commands` con vida
+de sesión, o en la tabla `always_allowed` de sqlite cuando `always_scope` es
+`persistent`. `once` y `cancel` no guardan nada.
 
 Antes de cada Acción se imprime `[RUN] <acción legible>` (incluso preaprobada),
 y después `[OK] <resumen>` / `[ERROR] <error>` / `[CANCEL] <acción>`.
@@ -177,19 +179,21 @@ y después `[OK] <resumen>` / `[ERROR] <error>` / `[CANCEL] <acción>`.
 ## 8. Persistencia
 
 - **sqlite** (`~/.local/share/yoke/yoke.db`, o `$XDG_DATA_HOME/yoke/yoke.db`),
-  4 tablas: `config` (1 fila: `base_url`, `api_key`, `model`,
-  `reasoning_effort`, `provider`), `providers` (`name`, `base_url`, `api_key`,
-  `reasoning_effort`, `last_model`), `tools` y `execution_log` (append-only).
-  La DB es recreable desde 0 sin datos críticos; `Store` migra columnas nuevas
-  sin borrar datos.
+  6 tablas: `config` (1 fila: `base_url`, `api_key`, `model`,
+  `reasoning_effort`, `provider` + los 13 ajustes de `/config`), `providers`
+  (`name`, `base_url`, `api_key`, `reasoning_effort`, `last_model`), `tools`,
+  `execution_log` (append-only), `prompt_history` (entradas del prompt con
+  filtro de secretos) y `always_allowed` (claves de aprobaciones `always`
+  persistentes). La DB es recreable desde 0 sin datos críticos; `Store` migra
+  columnas nuevas sin borrar datos.
 - **Una sola fuente de verdad para la `api_key`:** con provider activo vive en
   `providers` y `config.api_key` queda vacía (la migración limpia copias
   duplicadas); sin provider activo («config directa»), vive en `config`.
 - **Sesiones JSON** (`~/.local/share/yoke/sessions/<id>.json`): `id`, `cwd`,
-  `mode`, `model`, `turn`, `events`, `messages` (respaldo), `turnos`,
-  `allowed_commands`. `turn` cuenta solo turnos usuario→modelo (alineado con
-  `len(turnos)` y `Event.turn`); los comandos no lo incrementan y las sesiones
-  viejas no se reescriben.
+  `mode`, `nombre`, `model`, `turn`, `events`, `messages` (respaldo),
+  `turnos`, `allowed_commands`. `turn` cuenta solo turnos usuario→modelo
+  (alineado con `len(turnos)` y `Event.turn`); los comandos no lo incrementan y
+  las sesiones viejas no se reescriben.
 
 ```mermaid
 erDiagram
@@ -255,8 +259,9 @@ Toda selección/edición confirmada cambia en caliente y persiste en DB cuando
 corresponde. En las vistas con lista y estado se aplica una regla única: **todas
 las entradas, sin dedup, con `*` en la actual** (`/provider`, `/model`, `/session`,
 `/mode`, `/effort`), con la activa protegida contra eliminación cuando existe.
-Vista 2.5v: texto plano con `[ 1 ] ... [ volver ]`, sin
-dependencias; v3 será **puro estilismo** sobre la misma lógica/estado.
+Vista TUI de 4 zonas (`v0.15.0`–`v0.37.0`: Status, Z1 transcripción, Z2
+dinámica y Z3 prompt fijo; modo plano como fallback sin TTY) sobre la misma
+lógica y estado; el detalle de la interfaz vive en `README.md`.
 
 | Comando | Submenú / efecto |
 |---|---|
@@ -266,10 +271,12 @@ dependencias; v3 será **puro estilismo** sobre la misma lógica/estado.
 | `/mode` | `manual` / `automatic` en caliente, persiste en sesión |
 | `/provider` | Muestra actual `*`, lista y CRUD: seleccionar / agregar / editar / eliminar. `api_key` enmascarada (`****` + últimos 4). No se elimina el activo. Activar = hot-swap de url/key/effort + persistencia |
 | `/model` | Muestra `current *` y lista `GET {base_url}/models` del provider activo; seleccionar o ingresar manual si `/models` falla. Guarda `model` en config y `last_model` del provider |
-| `/session` | Estado actual + todas las sesiones con `*` en la actual; abrir (guarda actual y restaura `cwd` y turnos de la elegida; abrir la actual = aviso) o eliminar (bloquea la activa) |
-| `/history` | Turnos de la sesión actual con Acciones y estado (`ok/error/rechazado`) |
-| `/new` | Guarda actual y crea sesión limpia |
-| `/config` | Puro Yoke (sonidos, themes, carpeta default, modo, etc.): sin credenciales ni conexión; contenido por definir |
+| `/session` | Estado actual + todas las sesiones con `*` en la actual; abrir (guarda actual y restaura `cwd` y turnos de la elegida; abrir la actual = aviso) o eliminar (bloquea la activa); nombre opcional al crear y renombrar |
+| `/cd` | Cambia el `path` de la sesión (`session.cwd`), valida que el directorio exista y completa rutas con `Tab`; sin `os.chdir` ni tocar `default_cwd` |
+| `/clear` | Limpia solo Z2 (`clear_panel`) sin borrar Z1 ni el historial |
+| `/history` | Turnos de la sesión actual con Acciones y estado (`ok/error/rechazado`); `Enter` muestra la pareja Q&A completa sin truncar y ofrece limpiar el historial |
+| `/new` | Guarda actual y crea sesión limpia (nombre opcional) |
+| `/config` | 13 ajustes conductuales (historial, sesiones, aprobaciones, red, límites TUI) y paleta de 4 temas (`theme`), sin credenciales ni conexión; edición en el lugar y en caliente |
 | `/effort` | `none` (apagado) / `low` / `medium` / `high`; hot-swap + persiste en config y provider |
 | `/memory` | Placeholder: «idea, sin datos» (Yoke no aprende nada) |
 | `/quit` `/exit` | Sale guardando la sesión |
@@ -280,22 +287,29 @@ Fallback al activar provider: `last_model` del provider → primer modelo de
 ## 10. Decisiones, riesgos aceptados y pendientes
 
 - Aceptado: `api_key` en texto plano en la DB local; `bash` puede volverse
-  automático si se edita su `risk` en sqlite; la DB puede recrearse desde 0.
+  automático si se edita su `risk` en sqlite; la DB puede recrearse desde 0;
+  las aprobaciones `always` pueden persistir entre sesiones si
+  `always_scope = persistent` (tabla `always_allowed`).
 - `/connect` eliminado: `/provider` + `/model` + `/effort` cubren la conexión.
 - `/memory` queda como idea hasta definir qué aprende Yoke, quién lo escribe y
   cómo se inyecta sin romper el stateless del Selector.
 - `v0.9.0` resolvió las correcciones mínimas detectadas en la sesión real
   `9a5fcb855e84`: clasificación del código de retorno de `bash`, submenús que
   consumen `volver`, limpieza de ANSI, `session.turn` por turno del modelo y
-  key única en `providers`/`config`. La confirmación sigue en texto hasta v3.
+  key única en `providers`/`config`. La confirmación es seleccionable en la TUI
+  (`v0.15.0`) y por texto en modo plano.
 - `v0.12.0`: evaluación offline y acotada con modelo; `discover` no se usa como
   puerta del Selector (ver §6).
 - `v0.13.0`: validación de `arguments` contra el manifiesto antes de proponer;
   un plan inválido no deja rastro en la sesión.
 - `v0.14.0`: marca y log unificado de planes degradados que sí ocurren hoy;
   sin shortlist ni piso fijo adicional.
-- Confirmación seleccionable (`v0.15.0`) y mejorar la experiencia del Selector
-  (`v0.16.0`) siguen en la cola.
+- `v0.15.0`–`v0.37.0`: TUI de 4 zonas, historial persistente, `/config` con
+  paletas, `/cd`, `/clear`, `/history` y campos inline; cada tarea cerrada con
+  VERDE en `TODO.md`.
+- `v0.19.0`: archivado (`rechazado`): fila de notificaciones de tareas en
+  background sin origen de eventos mientras la ejecución en segundo plano siga
+  fuera de alcance (§12); reevaluar si se define `bash` async y su cola.
 
 ## 11. Método y nombres
 

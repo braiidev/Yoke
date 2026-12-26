@@ -45,13 +45,16 @@ Zona 2 · Dinámica: lista sin números + barra de acciones, ventanita `/`, cart
 Zona 3 · Prompt fijo: rotulado + ayuda (nunca se reutiliza para elegir)
 ```
 
-- **Zona 3 rotulada:** `> ` para mensaje o `/comando`, `opción ▸ ` en submenús,
-  `texto: ` y `número: ` en campos de carga. Las elecciones por teclado (`c`,
-  `e`, `D`, barra de acciones) no escriben en la transcripción; el texto
-  escrito sí se registra con su rótulo.
+- **Zona 3 rotulada:** `> ` para mensaje o `/comando`, prompts contextuales
+  por rol (`buscar:`, `ruta:`, `nombre:`, `número: `, etc.) y la línea de ayuda;
+  nunca se reutiliza para elegir filas ni editar formularios. Las elecciones por
+  teclado (`c`, `e`, `D`, barra de acciones) no escriben en la transcripción; el
+  texto escrito sí se registra con su rótulo.
 - **Zona 2 dinámica:** crece o se achica según su contenido (0 filas cuando no
   hay menú, popup, cartel ni modal) y es la única por la que se navegan listas,
-  acciones y confirmaciones; los campos de carga viven en Zona 3. No muestra
+  acciones, confirmaciones y **formularios de campos** (`InlineField`: filas
+  `[n] etiqueta: valor` que se editan con `Enter/→` y `←` en el lugar); Z3
+  queda para el prompt principal y la entrada acotada. No muestra
   números ni responde a `1-9`: las filas llevan viñeta `-`, `▸` de cursor y `*`
   de selección actual, sin duplicarlas en una fila horizontal. Al pie hay una
   sola barra de acciones contextual (`[ volver ]`, `[agregar]  [ volver ]`,
@@ -61,12 +64,15 @@ Zona 3 · Prompt fijo: rotulado + ayuda (nunca se reutiliza para elegir)
   `↑` vuelve a la lista; `←→` recorre los botones de la barra. El scroll sigue
   a `▸` y no se reinicia al abrir cada prompt; `RePg/ReAv` desplazan un panel
   más largo que la zona. Los encabezados de sección (`sesiones:`) van en
-  negrita/subrayado; las líneas largas se truncan al ancho de la zona. En
-  `/discover` los resultados quedan visibles junto a la barra; `[ver detalle]`
-  abre `/tools` con la herramienta marcada y `[ Nueva ]` en `/session` abre
-  `/new`.
-- **Ventanita de `/comandos`:** al escribir `/` se abre en Zona 2 con hasta 5
-  sugerencias. `↑/↓` y `PageUp/PageDown` mueven `▸` y scrollean; `Enter` escribe
+  negrita/subrayado; las líneas largas se envuelven con sangría de continuación
+  (sin `…`). En Z1 cada respuesta se parte por línea real y renderiza Markdown
+  completo (títulos, negrita, cursiva, código, bloques, listas y tablas) sin
+  mutar `transcript`. En `/discover` los resultados quedan visibles junto a la
+  barra; `[ver detalle]` abre `/tools` con la herramienta marcada y
+  `[ Nueva ]` en `/session` abre `/new`.
+- **Ventanita de `/comandos`:** al escribir `/` se abre en Zona 2 con hasta
+  `suggestions_limit` sugerencias (5 por defecto, configurable en `/config`).
+  `↑/↓` y `PageUp/PageDown` mueven `▸` y scrollean; `Enter` escribe
   y **envía** el comando; `Tab` solo completa/cicla sin enviar; `Esc` cierra.
 - **Flechas:** `←/→`, `Home/End`, `Backspace` y `Supr` editan texto; `↑/↓`
   recorren historial en el prompt sin sugerencias, mueven `▸` por las filas de
@@ -109,14 +115,17 @@ Zona 3 · Prompt fijo: rotulado + ayuda (nunca se reutiliza para elegir)
   eso `bash`, `risk=exec`, pide en automático; cambiar su `risk` en sqlite
   cambia el comportamiento sin excepción en código). Vista en vivo:
   `[RUN] ...` antes de cada acción, `[OK]`/`[ERROR]`/`[CANCEL]` después, y
-  opciones `[ once ] [ always ] [ cancel ]`. Un código de salida distinto de
+  opciones `[ once ] [ always ] [ cancel ]`; `always` rige la sesión por
+  defecto y con `always_scope = persistent` (`/config`) se guarda en sqlite
+  para las próximas. Un código de salida distinto de
   cero (`bash` incluido) se cataloga como `error` con `código: N` y la salida
   real, sin escapes ANSI; el Humanizador trabaja sobre ese estado verdadero.
 
 ## Comandos (submenús, sin argumentos)
 
-Todos se escriben solos y abren su submenú con estado + opciones numeradas;
-cada uno consume su propio `volver` (incluidos los de solo lectura):
+Todos se escriben solos y abren su submenú con estado + filas navegables (el
+modo plano conserva la numeración); cada uno consume su propio `volver`
+(incluidos los de solo lectura):
 
 | Comando | Qué hace |
 |---|---|
@@ -126,10 +135,12 @@ cada uno consume su propio `volver` (incluidos los de solo lectura):
 | `/mode` | Elige `manual` / `automatic` |
 | `/provider` | CRUD de proveedores y selección en caliente (nombre, `base_url`, `api_key`, `effort`) |
 | `/model` | Muestra el modelo actual `*`, lista `GET /models` del provider y permite seleccionarlo o ingresarlo a mano |
-| `/session` | Estado actual + todas las sesiones con `*` en la actual; abrir (restaura `cwd`) o eliminar, con la activa protegida |
-| `/history` | Turnos de la sesión actual con sus Acciones y estados |
-| `/new` | Crea sesión nueva |
-| `/config` | Ajustes de Yoke (sin credenciales ni conexión; contenido por definir) |
+| `/session` | Estado actual + todas las sesiones con `*` en la actual; abrir (restaura `cwd` y turnos) o eliminar, con la activa protegida; nombre opcional al crear y renombrar |
+| `/cd` | Cambia el `path` de la sesión (`session.cwd`), valida que exista y completa rutas con `Tab`; sin `os.chdir` ni tocar `default_cwd` |
+| `/clear` | Limpia solo Z2 sin borrar Z1 ni el historial |
+| `/history` | Turnos de la sesión actual con sus Acciones y estados; `Enter` muestra la pareja Q&A completa y ofrece limpiar el historial |
+| `/new` | Crea sesión nueva (nombre opcional) |
+| `/config` | 13 ajustes conductuales y paleta (`theme`); sin credenciales ni conexión; edición en el lugar y en caliente |
 | `/effort` | `none` (apagado) / `low` / `medium` / `high` |
 | `/memory` | Idea, sin datos todavía |
 | `/quit` / `/exit` | Sale guardando la sesión |
@@ -139,13 +150,16 @@ primer modelo de `/models`, y si no se puede listar queda sin modelo y avisa.
 
 ## Datos y logs
 
-- `~/.local/share/yoke/yoke.db` (o `$XDG_DATA_HOME/yoke/yoke.db`): tablas
-  `config`, `providers`, `tools` y `execution_log` (auditoría de cada Acción:
-  `ok` / `error` / `rechazado`). `api_key` se guarda en texto plano local y en
-  una sola tabla: `providers` si hay provider activo (`config.api_key` queda
-  vacía), si no `config`.
-- `~/.local/share/yoke/sessions/<id>.json`: `turnos`, `events`, `messages` de
-  respaldo y `allowed_commands` de la sesión.
+- `~/.local/share/yoke/yoke.db` (o `$XDG_DATA_HOME/yoke/yoke.db`): 6 tablas:
+  `config` (conexión + los 13 ajustes de `/config`), `providers`, `tools`,
+  `execution_log` (auditoría de cada Acción: `ok` / `error` / `rechazado`),
+  `prompt_history` (historial del prompt, con filtro de secretos) y
+  `always_allowed` (aprobaciones `always` con `always_scope = persistent`).
+  `api_key` se guarda en texto plano local y en una sola tabla: `providers` si
+  hay provider activo (`config.api_key` queda vacía), si no `config`.
+- `~/.local/share/yoke/sessions/<id>.json`: `id`, `cwd`, `mode`, `nombre`,
+  `model`, `turn`, `turnos`, `events`, `messages` de respaldo y
+  `allowed_commands` (aprobaciones `always` con alcance de sesión).
 
 ## Proveedores y notas de modelo
 
