@@ -4,7 +4,7 @@ import json
 import sqlite3
 import textwrap
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -17,15 +17,35 @@ from .connection import (
 )
 from .db import BOOTSTRAP_TOOL_NAMES, Config, Provider, Store
 from .gate import TerminalGate
-from .inline import INLINE_CONFIG_FIELDS, InlineField, _norm, inline_row
+from .inline import (
+    CD_PATH_FIELD,
+    EFFORT_FIELD,
+    EFFORT_CHOICES,
+    INLINE_CONFIG_FIELDS,
+    MODE_CHOICES,
+    MODEL_ID_FIELD,
+    PROVIDER_KEY_FIELD,
+    PROVIDER_NAME_FIELD,
+    PROVIDER_URL_FIELD,
+    QUERY_FIELD,
+    RISK_FIELD,
+    SESSION_NAME_FIELD,
+    TOOL_DESCRIPTION_FIELD,
+    TOOL_NAME_FIELD,
+    TOOL_PARAMS_FIELD,
+    TOOL_TAGS_FIELD,
+    InlineField,
+    _norm,
+    inline_row,
+)
 from .models import Risk, ToolManifest
 from .operators import ModelError, fetch_models
 from .paths import resolve_path
 from .registry import Registry
 from .session import Session, default_session_dir
 
-EFFORTS = ("none", "low", "medium", "high")
-RISKS = tuple(risk.value for risk in Risk)
+EFFORTS = tuple(key for key, _ in EFFORT_CHOICES)
+RISKS = tuple(key for key, _ in RISK_FIELD.choices)
 
 HELP = """\
 Comandos:
@@ -154,26 +174,25 @@ def _menu(
             if 0 <= index < len(options):
                 return options[index][0]
         else:
+            needle = _norm(raw)
             for key, label in options:
-                if raw in {key, label.lower()}:
+                if needle in {_norm(str(key)), _norm(label)}:
                     return key
         _line(state, "  Opción no reconocida.")
 
 
 def _choose_effort(state: ShellState, current: str | None) -> str | None:
-    """Pide esfuerzo; Enter mantiene, '-' limpia (None)."""
-    shown = current or "none"
-    raw = _ask(state, f"  esfuerzo [{shown}] (none/low/medium/high, '-' apaga): ")
+    """Esfuerzo sobre el campo compartido: Enter mantiene, '-' apaga."""
+    raw = _ask(state, EFFORT_FIELD.field_prompt(current or "none"))
     if raw == "-":
         return None
     if raw == "":
         return current
-    if raw.lower() == "none":
-        return None
-    if raw.lower() in EFFORTS[1:]:
-        return raw.lower()
-    _line(state, "  Esfuerzo inválido; se mantiene el actual.")
-    return current
+    value, error = EFFORT_FIELD.parse(raw)
+    if error:
+        _line(state, "  Esfuerzo inválido; se mantiene el actual.")
+        return current
+    return None if value == "none" else value
 
 
 def _sessions_list(state: ShellState) -> list[tuple[Path, dict]]:
@@ -311,6 +330,119 @@ def _ask_nonempty(state: ShellState, prompt: str) -> str | None:
 
 def _confirm(state: ShellState, title: str, lines: list[str]) -> bool:
     return _menu(state, title, [("confirmar", "confirmar")], lines) == "confirmar"
+
+
+def _form_error(fields: tuple[InlineField, ...], values: dict[str, object]) -> str | None:
+    for f in fields:
+        error = f.validate(values.get(f.clave))
+        if error:
+            return error
+    return None
+
+
+def _form(
+    state: ShellState,
+    title: str,
+    fields: tuple[InlineField, ...],
+    values: dict[str, object],
+    lines: list[str] | None = None,
+    *,
+    keep: bool = False,
+) -> dict[str, object] | None:
+    """Formulario único en Z2 (`[n] etiqueta: valor`), compartido con modo plano.
+
+    En TUI la vista traduce teclas a `__form:<gesto>:<índice>` (`elegir`,
+    `rotar`, `escribir`, `prev`, `guardar`, `volver`) sobre Z2 sin ocultar el
+    panel; el error de validación persiste hasta la siguiente tecla y `[OK]` no
+    cierra el submenú. En modo plano se responden los valores en orden, por
+    etiqueta/canónico o `volver`, sin depender de teclas curses.
+    """
+    error: str | None = None
+    plain_index = 0
+    while True:
+        _line(state)
+        _line(state, f"  -- {title} --")
+        for text in lines or []:
+            _line(state, text)
+        for index, f in enumerate(fields, 1):
+            _line(state, inline_row(f, values.get(f.clave), index))
+        if error:
+            _line(state, f"  [WARN] {error}")
+        _line(state, "  [ volver ]")
+        raw = state.io.ask("  > ")
+        if raw.startswith("__form:"):
+            parts = raw.split(":")
+            gesture, index = parts[1], parts[2]
+            if gesture == "guardar":
+                error = _form_error(fields, values)
+                if error:
+                    continue
+                return values
+            if gesture == "volver":
+                return None
+            if gesture == "back":
+                continue
+            f = fields[int(index) - 1]
+            if gesture in ("elegir", "prev", "rotar"):
+                value, open_field = f.step_value(
+                    values.get(f.clave), -1 if gesture == "prev" else 1
+                )
+                if not open_field:
+                    values[f.clave] = value
+                    error = None
+                    continue
+            answer = _ask(state, f.field_prompt(values.get(f.clave)))
+            if answer == "":
+                error = None
+                continue
+            if answer == "-" and f.default is not None:
+                values[f.clave] = "" if f.clear_on_dash else f.default
+                error = None
+                continue
+            value, err = f.parse(answer, base=state.session.cwd)
+            if err:
+                error = err
+                continue
+            values[f.clave] = value
+            error = None
+            continue
+
+        command = raw.strip().lower()
+        if command in {"volver", "v", "q", "salir", "0"}:
+            return None
+        if command == "guardar":
+            error = _form_error(fields, values)
+            if error:
+                plain_index = 0
+                continue
+            return values
+        f = fields[plain_index]
+        text = raw.strip()
+        if not text:
+            if f.keep_on_empty and f.clave in values:
+                error = None
+            elif f.default is not None:
+                values[f.clave] = "" if f.clear_on_dash else f.default
+                error = None
+            else:
+                error = f"{f.etiqueta}: obligatorio."
+        elif text == "-" and f.default is not None:
+            values[f.clave] = "" if f.clear_on_dash else f.default
+            error = None
+        else:
+            value, err = f.parse(text, base=state.session.cwd)
+            if err:
+                error = err
+            else:
+                values[f.clave] = value
+                error = None
+        plain_index += 1
+        if plain_index >= len(fields):
+            error = _form_error(fields, values)
+            if error:
+                plain_index = 0
+                continue
+            return values
 def _parse_json_field(
     raw: str, fallback, expected: type
 ) -> tuple[object | None, str | None]:
@@ -327,42 +459,32 @@ def _parse_json_field(
 
 
 def _add_tool(state: ShellState, tools: list[ToolManifest]) -> str | None:
-    name = _ask_nonempty(state, "  nombre (vacío para cancelar): ")
-    if not name:
-        return None
-    if any(manifest.name == name for manifest in tools):
-        _line(state, "  Esa herramienta ya existe.")
-        return None
-    description = _ask_nonempty(state, "  descripción (vacío para cancelar): ")
-    if not description:
-        return None
-    risk = _ask(state, "  riesgo [read] (read/write/exec/net): ").lower() or "read"
-    if risk not in RISKS:
-        _line(state, "  Riesgo inválido.")
-        return None
-    params, error = _parse_json_field(
-        _ask(state, "  parámetros JSON (Enter = {}): "), {}, dict
+    name_field = replace(
+        TOOL_NAME_FIELD,
+        validator=lambda value: "Esa herramienta ya existe."
+        if any(manifest.name == value for manifest in tools)
+        else None,
     )
-    if error:
-        _line(state, f"  {error}")
-        return None
-    tags, error = _parse_json_field(
-        _ask(state, "  etiquetas JSON (Enter = []): "), [], list
+    fields = (
+        name_field, TOOL_DESCRIPTION_FIELD, RISK_FIELD,
+        TOOL_PARAMS_FIELD, TOOL_TAGS_FIELD,
     )
-    if error:
-        _line(state, f"  {error}")
+    values = {
+        "name": "", "description": "", "risk": "read",
+        "parameters": {}, "tags": [],
+    }
+    saved = _form(state, "/tools · agregar", fields, values)
+    if saved is None:
         return None
-    if not all(isinstance(tag, str) for tag in tags):
-        _line(state, "  Las etiquetas deben ser una lista de textos.")
-        return None
+    name = str(saved["name"])
     try:
         state.store.save_tool(
             ToolManifest(
                 name=name,
-                description=description,
-                risk=Risk(risk),
-                parameters=params,
-                tags=tuple(tags),
+                description=str(saved["description"]),
+                risk=Risk(str(saved["risk"])),
+                parameters=saved["parameters"],
+                tags=tuple(saved["tags"]),
             )
         )
     except ValueError as exc:
@@ -384,36 +506,28 @@ def _edit_tool(state: ShellState, tools: list[ToolManifest]) -> None:
     if current is None:
         _line(state, "  Herramienta inexistente.")
         return
-    description = _ask(state, "  descripción (Enter mantiene): ") or current.description
-    raw_risk = _ask(state, f"  riesgo [{current.risk.value}] (Enter mantiene): ").lower()
-    if raw_risk and raw_risk not in RISKS:
-        _line(state, "  Riesgo inválido; se mantiene el actual.")
-        return
-    risk = Risk(raw_risk) if raw_risk else current.risk
-    params, error = _parse_json_field(
-        _ask(state, "  parámetros JSON (Enter mantiene): "), current.parameters, dict
+    fields = (
+        replace(TOOL_DESCRIPTION_FIELD, keep_on_empty=True),
+        replace(RISK_FIELD, keep_on_empty=True),
+        replace(TOOL_PARAMS_FIELD, keep_on_empty=True),
+        replace(TOOL_TAGS_FIELD, keep_on_empty=True),
     )
-    if error:
-        _line(state, f"  {error}")
-        return
-    tags, error = _parse_json_field(
-        _ask(state, "  etiquetas JSON (Enter mantiene, '[]' vacía): "),
-        list(current.tags),
-        list,
-    )
-    if error:
-        _line(state, f"  {error}")
-        return
-    if not all(isinstance(tag, str) for tag in tags):
-        _line(state, "  Las etiquetas deben ser una lista de textos.")
+    values = {
+        "description": current.description,
+        "risk": current.risk.value,
+        "parameters": current.parameters,
+        "tags": list(current.tags),
+    }
+    saved = _form(state, f"/tools · editar · {name}", fields, values, keep=True)
+    if saved is None:
         return
     state.store.save_tool(
         ToolManifest(
             name=name,
-            description=description,
-            risk=risk,
-            parameters=params,
-            tags=tuple(tags),
+            description=str(saved["description"]),
+            risk=Risk(str(saved["risk"])),
+            parameters=saved["parameters"],
+            tags=tuple(saved["tags"]),
         )
     )
     _line(state, f"  [OK] herramienta actualizada: {name}")
@@ -479,8 +593,12 @@ def menu_tools(state: ShellState) -> None:
 
 def menu_discover(state: ShellState) -> None:
     while True:
-        query = _ask(state, "\n  texto a buscar (vacío para volver): ")
-        if not query:
+        query, error = QUERY_FIELD.parse(
+            _ask(state, "\n  texto a buscar (vacío para volver): ")
+        )
+        if error or not isinstance(query, str):
+            return
+        if query.startswith("__form:"):
             return
         results = state.registry.discover(query)
         state.session.log("discovery", query=query, found=bool(results))
@@ -504,7 +622,7 @@ def menu_mode(state: ShellState) -> None:
         choice = _menu(
             state,
             "/mode",
-            [("manual", "manual"), ("automatic", "automatic")],
+            list(MODE_CHOICES),
             [f"  actual: {state.session.mode}"],
             current=state.session.mode,
         )
@@ -544,20 +662,31 @@ def menu_provider(state: ShellState) -> None:
 
 
 def _add_provider(state: ShellState, providers: list[Provider]) -> None:
-    name = _ask_nonempty(state, "  nombre (vacío para cancelar): ")
-    if not name:
+    name_field = replace(
+        PROVIDER_NAME_FIELD,
+        validator=lambda value: "Ese provider ya existe."
+        if any(p.name == value for p in providers)
+        else None,
+    )
+    url_field = replace(PROVIDER_URL_FIELD, empty_default=False)
+    fields = (
+        name_field, url_field,
+        replace(PROVIDER_KEY_FIELD, empty_default=True),
+        replace(EFFORT_FIELD, empty_default=True),
+    )
+    values = {"name": "", "dirección": "", "api_key": "", "reasoning_effort": "none"}
+    saved = _form(state, "/provider · agregar", fields, values)
+    if saved is None:
         return
-    if any(p.name == name for p in providers):
-        _line(state, "  Ese provider ya existe.")
-        return
-    base_url = _ask_nonempty(state, "  dirección (vacío para cancelar): ")
-    if not base_url:
-        return
-    api_key = _ask(state, "  clave (Enter = vacía): ")
-    effort = _choose_effort(state, None)
-    provider = Provider(name=name, base_url=base_url, api_key=api_key, reasoning_effort=effort)
+    effort = None if saved["reasoning_effort"] == "none" else saved["reasoning_effort"]
+    provider = Provider(
+        name=str(saved["name"]),
+        base_url=str(saved["dirección"]),
+        api_key=str(saved["api_key"]),
+        reasoning_effort=effort,
+    )
     state.store.save_provider(provider)
-    _line(state, f"  [OK] provider agregado: {name}")
+    _line(state, f"  [OK] provider agregado: {provider.name}")
     if not state.connection.provider:
         _activate(state, provider)
 
@@ -566,17 +695,28 @@ def _edit_provider(state: ShellState, providers: list[Provider]) -> None:
     provider = _pick_provider(state, "  nombre o número a editar (vacío para volver): ", providers)
     if provider is None:
         return
-    _line(state, _state_row("dirección actual", provider.base_url, 17))
-    provider.base_url = _ask(state, "  dirección (Enter mantiene): ", provider.base_url)
-    _line(state, _state_row("clave actual", mask_key(provider.api_key), 17))
-    raw_key = _ask(
-        state, "  clave (Enter mantiene, '-' limpia): "
+    fields = (
+        replace(PROVIDER_URL_FIELD, keep_on_empty=True),
+        replace(PROVIDER_KEY_FIELD, keep_on_empty=True),
+        replace(EFFORT_FIELD, keep_on_empty=True),
     )
-    if raw_key == "-":
-        provider.api_key = ""
-    elif raw_key != "":
-        provider.api_key = raw_key
-    provider.reasoning_effort = _choose_effort(state, provider.reasoning_effort)
+    values = {
+        "dirección": provider.base_url,
+        "api_key": provider.api_key,
+        "reasoning_effort": provider.reasoning_effort or "none",
+    }
+    saved = _form(
+        state, f"/provider · editar · {provider.name}", fields, values,
+        lines=[_state_row("clave actual", mask_key(provider.api_key), 17)],
+        keep=True,
+    )
+    if saved is None:
+        return
+    provider.base_url = str(saved["dirección"])
+    provider.api_key = str(saved["api_key"])
+    provider.reasoning_effort = (
+        None if saved["reasoning_effort"] == "none" else saved["reasoning_effort"]
+    )
     state.store.save_provider(provider)
     if state.connection.provider == provider.name:
         state.connection.sync_from_provider(provider)
@@ -643,11 +783,13 @@ def menu_model(state: ShellState) -> None:
                 _line(state, f"  [OK] modelo: {selected}")
                 return
         elif choice == "ingresar":
-            selected = _ask_nonempty(state, "  id del modelo (vacío para cancelar): ")
-            if selected:
-                set_model(state.store, conn, state.session, selected)
-                _line(state, f"  [OK] modelo: {selected}")
-                return
+            saved = _form(state, "/model · manual", (MODEL_ID_FIELD,), {"model": ""})
+            if saved is None:
+                continue
+            selected = str(saved["model"])
+            set_model(state.store, conn, state.session, selected)
+            _line(state, f"  [OK] modelo: {selected}")
+            return
 
 
 def menu_session(state: ShellState) -> None:
@@ -709,7 +851,14 @@ def menu_session(state: ShellState) -> None:
             state.session.model = state.connection.model or None
             _line(state, f"  [OK] sesión abierta: {state.session.id}  path: {state.session.cwd}")
         elif choice == "renombrar":
-            name = _ask(state, "  nombre (vacío = quitar nombre): ")
+            saved = _form(
+                state, f"/session · renombrar · {selected}",
+                (replace(SESSION_NAME_FIELD, empty_default=True),),
+                {"nombre": data.get("nombre", "") if not is_current else state.session.nombre},
+            )
+            if saved is None:
+                continue
+            name = str(saved["nombre"])
             if is_current:
                 state.session.nombre = name
                 state.session.save(state.session_path)
@@ -850,15 +999,16 @@ def menu_cd(state: ShellState, rest: str = "") -> None:
     if rest:
         _apply_cd(state, rest)
         return
-    while True:
-        _line(state)
-        _line(state, "  -- /cd --")
-        _line(state, _state_row("path", state.session.cwd, 6))
-        raw = _ask(state, "  ruta (vacío = volver): ")
-        if not raw:
-            return
-        if _apply_cd(state, raw, to_panel=True):
-            return
+    saved = _form(
+        state, "/cd",
+        (CD_PATH_FIELD,),
+        {"cwd": state.session.cwd},
+        lines=[_state_row("path", state.session.cwd, 6)],
+        keep=True,
+    )
+    if saved is None:
+        return
+    _apply_cd(state, str(saved["cwd"]), to_panel=True)
 
 
 def menu_clear(state: ShellState) -> None:
@@ -873,7 +1023,14 @@ def menu_new(state: ShellState) -> None:
         [f"  se guardará la sesión actual ({state.session.id}) y se creará una nueva"],
     ):
         return
-    name = _ask(state, "  nombre (vacío = sin nombre): ")
+    saved = _form(
+        state, "/new · nombre",
+        (replace(SESSION_NAME_FIELD, empty_default=True),),
+        {"nombre": ""},
+    )
+    if saved is None:
+        return
+    name = str(saved["nombre"])
     state.session.save(state.session_path)
     fresh = Session.new(
         state.session.cwd,
@@ -912,11 +1069,10 @@ def _edit_config_field(state: ShellState, config: Config, field: InlineField, ge
     """Edición en el lugar (InlineEdit): gesto → paso o campo acotado."""
     current = getattr(config, field.clave)
     direction = 0
-    if gesture == "enter" and field.kind == "choice":
-        direction = 1
-    elif gesture == "right" and field.kind != "path":
-        direction = 1
-    elif gesture == "left" and field.kind != "path":
+    if gesture in ("enter", "elegir", "right"):
+        if field.kind in ("choice", "number"):
+            direction = 1
+    elif gesture == "prev" and field.kind == "choice":
         direction = -1
 
     if direction:
@@ -971,8 +1127,12 @@ def menu_config(state: ShellState) -> None:
         _line(state)
         _line(state, "  [ volver ]")
         raw = state.io.ask("  > ")
-        if raw.startswith("__inline:"):
+        if raw.startswith("__inline:") or raw.startswith("__form:"):
             _, gesture, index = raw.split(":")
+            if gesture in ("guardar", "volver", "back"):
+                if gesture == "volver":
+                    return
+                continue
             field = INLINE_CONFIG_FIELDS[int(index) - 1]
             _edit_config_field(state, config, field, gesture)
             continue
@@ -994,7 +1154,7 @@ def menu_effort(state: ShellState) -> None:
         choice = _menu(
             state,
             "/effort",
-            [(effort, effort) for effort in EFFORTS],
+            list(EFFORT_CHOICES),
             current=current,
         )
         if choice is None:

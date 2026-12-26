@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - Windows sin curses
 COMMANDS = tuple("/" + name for name in sorted((*menus.MENUS, "quit", "exit")))
 _OPTION_RE = re.compile(r"^\s*(\*| ) \[\s+(\d+)\s+\] (.+)$")
 _LIST_RE = re.compile(r"^\s*(\*| ) \[(\d+)\] (.+)$")
+_FORM_ROW_RE = re.compile(r"^\s*\[(\d+)\]\s+([^\[\]:]{1,32}):\s*(.*)$")
 _PROVIDER_RE = re.compile(r"^    (\*| ) (\S+)\s+(\S+)")
 _TITLE_RE = re.compile(r"^\s*-- (.+) --\s*$")
 _BACK_RE = re.compile(r"^\s*\[\s*volver\s*\]\s*$")
@@ -33,13 +34,14 @@ BAR_ACTIONS_MENUS = frozenset(
     {"/provider", "/model", "/session", "/tools", "/discover", "/history"}
 )
 SHORTCUTS = (
-    ("Zonas", "Status · Z1 transcripción · Z2 dinámica (lista/barra/popup/modal) · Z3 prompt"),
+    ("Zonas", "Status · Z1 transcripción · Z2 dinámica (lista/formulario/barra/popup/modal) · Z3 prompt"),
     ("Global", "Esc cancela/vuelve · Enter confirma/envía · ↑↓ navega · sin números"),
-    ("Z3 prompt", "> mensaje · opción ▸ menú · texto:/número: campos · ↑↓ historial"),
+    ("Z3 prompt", "> mensaje · nombre:/ruta:/valor: campo abierto · ↑↓ historial"),
     ("Z2 lista", "↑↓ filas y barra · Enter selecciona fila o ejecuta botón · ←→ botones"),
+    ("Z2 formulario", "↑↓ fila · Enter/→ aplica gesto (elegir/rotar/escribir) · ← anterior · Esc volver"),
     ("Ventanita /", "↑↓/RePg eligen · Enter escribe y envía · Tab completa /comandos y rutas · Esc cierra"),
     ("Atajos", "c crear/agregar · e editar fila · D eliminar fila · ? atajos · Ctrl+D sale"),
-    ("Confirmar", "D: Enter confirma, otra tecla cancela · Riesgo: ←→ o/a/c + Enter"),
+    ("Confirmar", "D: Enter confirma, otra tecla cancela · Aprobación: o/a/c + Enter"),
 )
 
 
@@ -206,6 +208,20 @@ def show_option_rows(
     barra de acciones, al igual que en `/session` y `/tools`.
     """
     return bool(options) and not items and not results and title not in BAR_ACTIONS_MENUS
+
+
+def form_field_indices(panel: list[str]) -> list[tuple[int, int, str]]:
+    """`(fila, número, etiqueta)` de cada campo `[n] etiqueta: valor` del formulario."""
+    return [
+        (index, int(match.group(1)), match.group(2).strip())
+        for index, line in enumerate(panel)
+        if (match := _FORM_ROW_RE.match(line))
+    ]
+
+
+def is_form_panel(panel: list[str]) -> bool:
+    """True si Z2 muestra un formulario navegable en lugar de una lista de opciones."""
+    return bool(form_field_indices(panel)) and not any(_OPTION_RE.match(line) for line in panel)
 
 
 def focusable_indices(panel: list[str]) -> list[int]:

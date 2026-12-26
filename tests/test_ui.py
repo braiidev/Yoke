@@ -520,13 +520,12 @@ class ViewsTest(unittest.TestCase):
             screen = _FakeWindow(
                 keys=[
                     "c",  # crear/agregar
-                    "nuevotool",
-                    "\n",
-                    "descripción nueva",
-                    "\n",
-                    "\n",  # risk read
-                    "\n",  # parameters {}
-                    "\n",  # tags []
+                    "\n", *"nuevotool", "\n",  # Nombre en Z3
+                    curses.KEY_DOWN,
+                    "\n", *"descripción nueva", "\n",  # Descripción en Z3
+                    *([curses.KEY_DOWN] * 4),  # Riesgo, Parámetros, Etiquetas → barra
+                    "\n",  # [ guardar ]
+                    "\x1b",  # volver al prompt sin cerrar antes de ver la lista
                 ]
             )
             state.io = _view(screen)
@@ -1132,7 +1131,14 @@ class ViewsTest(unittest.TestCase):
                 session = Session.new(str(root), nombre="viejo")
                 session_path = default_session_dir() / f"{session.id}.json"
                 session.save(session_path)
-                screen = _FakeWindow(keys=["\n", curses.KEY_RIGHT, "\n", *"Nuevo nombre", "\n"])
+                screen = _FakeWindow(
+                    keys=[
+                        "\n", curses.KEY_RIGHT, "\n",  # [Renombrar]
+                        "\n", *"Nuevo nombre", "\n",  # Nombre en Z3
+                        curses.KEY_DOWN, "\n",  # [ guardar ]
+                        "\x1b",  # salir del submenú tras ver la lista actualizada
+                    ]
+                )
                 view = _view(screen)
                 frames: list[str] = []
                 original = view.render

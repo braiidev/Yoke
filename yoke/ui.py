@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from . import __version__, menus
 from .db import Config
+from .inline import FIELD_BY_LABEL, _norm
 from .md import render_markdown
 from .menus import MenuIO
 from .models import Proposal
@@ -52,6 +53,8 @@ from .ui_format import (
     compact_hint,
     completions,
     focusable_indices,
+    form_field_indices,
+    is_form_panel,
     has_back,
     is_cd_argument,
     is_menu_prompt,
@@ -281,6 +284,7 @@ class CursesView(MenuIO):
         self._panel_scroll = 0
         self._close_after: str | None = None
         self._last_ok: str | None = None
+        self._form_ok: str | None = None
         self._completion_step = 0
         self._preselect: str | None = None
         self._auto_confirm_delete = False
@@ -472,9 +476,9 @@ class CursesView(MenuIO):
                 ("buscar", "buscar", ""),
                 ("volver", "volver", ""),
             ]
-        if title == "/config":
-            # Edición en el lugar (InlineEdit): el gesto va sobre la fila, no por Z3.
-            return [("volver", "volver", "")]
+        if title == "/config" or is_form_panel(self.panel):
+            # Formulario en Z2: el gesto va sobre la fila; guardar no cierra el submenú.
+            return [("guardar", "__form:guardar:0", ""), ("volver", "volver", "")]
         if items and self._selected_marker is not None:
             actions: list[tuple[str, str, str]] = []
             if title == "/session":
@@ -813,17 +817,17 @@ class CursesView(MenuIO):
         mode = " · ".join(part for part in (title, self._subaction) if part)
         desc = " ".join(prompt.strip().split())
         if role == "menu":
-            if title == "/config":
-                # Edición en el lugar (InlineEdit): el gesto actúa sobre la fila.
-                return (
-                    "/config · ↑↓ fila · Enter/→ cambia · ← anterior · Esc volver"
-                    if self._unicode
-                    else "/config · arriba/abajo fila · Enter/der cambia · izq anterior · Esc volver"
-                )
+            if title == "/config" or is_form_panel(self.panel):
+                # Formulario en Z2: gesto sobre la fila activa, sin escribir en Z3.
+                hint = f"{title} · ↑↓ fila · Enter/→ aplica · ← anterior · Esc volver"
+                if not self._unicode:
+                    hint = hint.replace("↑↓", "arriba/abajo").replace("←", "izq").replace("→", "der").replace(" · ", " | ")
+                return hint
             base = prompt_hint("menu", self._unicode)
             return f"{mode} · {base}" if mode else base
         arrows = "↑↓ fila" if self._unicode else "arriba/abajo fila"
         if role == "pick":
+            desc = "elegí una fila" if self._unicode else "elige una fila"
             return (
                 f"{mode} · {desc} · {arrows} · Enter confirma · Esc cancela"
                 if mode
@@ -976,6 +980,8 @@ class CursesView(MenuIO):
         `/config` queda abierto a propósito: cada cambio se repinta en el lugar
         para que se vea el efecto (tema, iconos, etc.) sin reentrar al menú.
         """
+        if is_form_panel(self.panel):
+            return  # un formulario guardado no cierra el submenú que lo contiene
         name = (self._prev_title if title is None else title).split(" · ")[0]
         if name and name != "/config":
             self._close_after = name
@@ -1052,14 +1058,15 @@ class CursesView(MenuIO):
             ),
             0,
         )
-        inline_config = title == "/config" and self._prev_title == "/config"
-        if (menu or pick) and not inline_config:
-            self._list_cursor = marked  # campos y edición en el lugar conservan la fila
+        form = is_form_panel(self.panel)
+        keep_cursor = form and self._prev_title == title
+        if (menu or pick) and not keep_cursor:
+            self._list_cursor = marked  # formularios conservan la fila al repintar
         actions = self._contextual_actions(title, options, items) if menu else []
         self._in_bar = menu and (title == "/discover" or not focus_indices)
         self._bar_cursor = len(actions) - 1 if title == "/discover" else 0
         self._role = prompt_role(prompt, menu)
-        self._panel_hidden = self._role == "field"  # carga de texto: Z2 se achica
+        self._panel_hidden = False  # Z2 sigue visible mientras se carga un formulario
         while True:
             # Con Tab activo se conserva la base para ciclar aunque el candidato
             # ya no tenga coincidencias propias (p.ej. un directorio vacío).
@@ -1126,19 +1133,27 @@ class CursesView(MenuIO):
                     self._help_open = True
                     self._help_scroll = 0
                     continue
-                if title == "/config" and not self._in_bar and self._list_cursor < len(focus_indices):
-                    # Edición en el lugar (InlineEdit): la vista solo reporta el gesto;
-                    # `menus.py` + `inline.py` resuelven valores, pasos y campos.
-                    gesture = (
-                        "enter" if key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER)
-                        else "right" if (curses is not None and key == curses.KEY_RIGHT)
-                        else "left" if (curses is not None and key == curses.KEY_LEFT)
-                        else None
+                if (title == "/config" or form) and not self._in_bar and self._list_cursor < len(focus_indices):
+                    # Formulario Z2: la vista solo traduce la tecla al gesto del
+                    # campo (`elegir`/`rotar`/`escribir` desde `inline.py`).
+                    raw_index = focus_indices[self._list_cursor]
+                    field_row = next(
+                        (item for item in form_field_indices(self.panel) if item[0] == raw_index),
+                        None,
                     )
-                    if gesture is not None:
-                        return self._submit(
-                            f"__inline:{gesture}:{self._list_cursor + 1}", history
-                        )
+                    field = FIELD_BY_LABEL.get(_norm(field_row[2])) if field_row else None
+                    action = field.action if field is not None else "escribir"
+                    is_enter = key in ("\n", "\r") or (curses is not None and key == curses.KEY_ENTER)
+                    if is_enter or (curses is not None and key == curses.KEY_RIGHT):
+                        return self._submit(f"__form:{action}:{self._list_cursor + 1}", history)
+                    if curses is not None and key == curses.KEY_LEFT:
+                        if action == "elegir":
+                            return self._submit(f"__form:prev:{self._list_cursor + 1}", history)
+                        if self._list_cursor > 0:
+                            self._list_cursor -= 1
+                            self._should_follow = True
+                            continue
+                        return "volver"
                 if key in nav_keys:
                     delta = -1 if key in (curses.KEY_UP, curses.KEY_PPAGE) else 1
                     page = 5 if key in (curses.KEY_PPAGE, curses.KEY_NPAGE) else 1
@@ -1244,7 +1259,6 @@ class CursesView(MenuIO):
                 pick and not edit.buffer and items
                 and key in ("\n", "\r", curses.KEY_ENTER)
             ):
-                self._arm_close_after()
                 return self._submit(items[self._list_cursor][0], history)
             if pick and isinstance(key, str) and key.isdigit():
                 continue  # sin números visibles, los dígitos no accionan nada
@@ -1359,6 +1373,7 @@ class CursesView(MenuIO):
         title = panel_title(parts)
         if title:
             previous_title = self._prev_title
+            was_form = is_form_panel(self.panel)
             # Solo se conservan resultados de /discover entre búsquedas.
             # Los demás submenús se reimprimen completos en cada vuelta.
             carried: list[str] = []
@@ -1373,6 +1388,9 @@ class CursesView(MenuIO):
                             seen.add(key)
                             carried.append(line)
             self.panel = parts + carried
+            if self._form_ok:
+                self.panel.append(self._form_ok)
+                self._form_ok = None
             self._prev_title = title
             self._subaction = None
             marked = None
@@ -1388,10 +1406,12 @@ class CursesView(MenuIO):
             self._panel_marker = None
             self._detail_marker = None
             focus = focusable_indices(self.panel)
-            inline_repaint = title == "/config" and previous_title == "/config"
+            inline_repaint = previous_title == title and (
+                title == "/config" or was_form or is_form_panel(self.panel)
+            )
             if inline_repaint:
-                # Edición en el lugar (InlineEdit): el panel se arma línea por
-                # línea, así que se conserva el cursor y se valida en _prompt_loop.
+                # Formulario en Z2: el panel se repinta campo por campo, así que
+                # se conserva el cursor y el gesto lo resuelve _prompt_loop.
                 pass
             elif self._selected_marker is not None:
                 for i, raw in enumerate(focus):
@@ -1418,7 +1438,11 @@ class CursesView(MenuIO):
                 self.panel.append(part)
             if "[OK]" in text:
                 self._last_ok = text.strip()
-                self._arm_close_after()  # acción completada: cerrar al volver al menú
+                if is_form_panel(self.panel):
+                    self._form_ok = self._last_ok
+                    self._last_ok = None
+                else:
+                    self._arm_close_after()  # acción completada: cerrar al volver al menú
 
     def ask(self, prompt: str = "  > ") -> str:
         if self._close_after and is_menu_prompt(prompt) and panel_title(self.panel) == self._close_after:

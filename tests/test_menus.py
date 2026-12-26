@@ -211,17 +211,17 @@ class MenusTest(unittest.TestCase):
     def test_mode_and_effort_mark_current_option(self) -> None:
         self.io.answers = ["volver"]
         dispatch(self.state, "mode")
-        self.assertIn("* [ 1 ] manual", self.io.text())
+        self.assertIn("* [ 1 ] Manual", self.io.text())
         self.session.mode = "automatic"
         self.io.output.clear()
         self.io.answers = ["volver"]
         dispatch(self.state, "mode")
-        self.assertIn("* [ 2 ] automatic", self.io.text())
+        self.assertIn("* [ 2 ] Automática", self.io.text())
         self.connection.reasoning_effort = "low"
         self.io.output.clear()
         self.io.answers = ["volver"]
         dispatch(self.state, "effort")
-        self.assertIn("* [ 2 ] low", self.io.text())
+        self.assertIn("* [ 2 ] Bajo", self.io.text())
 
     def test_history_shows_turnos_and_action_states(self) -> None:
         self.session.turnos = [
@@ -671,7 +671,7 @@ class MenusTest(unittest.TestCase):
         self.io.answers = ["volver"]
         dispatch(self.state, "effort")
         text = self.io.text()
-        self.assertIn("* [ 2 ] low", text)
+        self.assertIn("* [ 2 ] Bajo", text)
         self.assertNotIn("actual:", text)
         self.assertNotIn("(none = apagado)", text)
 
